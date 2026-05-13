@@ -1,0 +1,40 @@
+Index: src/chrome/browser/apps/app_service/publishers/arc_apps.cc
+===================================================================
+--- src.orig/chrome/browser/apps/app_service/publishers/arc_apps.cc
++++ src/chrome/browser/apps/app_service/publishers/arc_apps.cc
+@@ -1520,7 +1520,8 @@ AppPtr ArcApps::CreateApp(ArcAppListPref
+ 
+   // Package Installer is hidden from the launcher, search and management but
+   // should still handle intents.
+-  if (app_id == arc::kPackageInstallerAppId) {
++  if (app_id == arc::kPackageInstallerAppId ||
++      app_id == arc::kAOSPPackageInstallerAppId) {
+     app->handles_intents = true;
+   } else {
+     app->handles_intents = show;
+Index: src/chrome/browser/ash/app_list/arc/arc_app_utils.cc
+===================================================================
+--- src.orig/chrome/browser/ash/app_list/arc/arc_app_utils.cc
++++ src/chrome/browser/ash/app_list/arc/arc_app_utils.cc
+@@ -109,6 +109,7 @@ constexpr char const* kAppIdsHiddenInLau
+     // ---***FYDEOS END***---
+     kAndroidClockAppId,    kSettingsAppId,  kAndroidFilesAppId,
+     kAndroidContactsAppId, kPlayGamesAppId, kPackageInstallerAppId,
++    kAOSPPackageInstallerAppId,
+     kARCGMSStubAppId, kFydeOSAppServiceAppId, kFydeOSPolicyManagerAppId};
+ 
+ // Returns true if |event_flags| came from a mouse or touch event.
+Index: src/chromeos/ash/experiences/arc/app/arc_app_constants.h
+===================================================================
+--- src.orig/chromeos/ash/experiences/arc/app/arc_app_constants.h
++++ src/chromeos/ash/experiences/arc/app/arc_app_constants.h
+@@ -35,7 +35,8 @@ inline constexpr char kYoutubeAppId[] =
+ inline constexpr char kYoutubeMusicAppId[] = "hpdkdmlckojaocbedhffglopeafcgggc";
+ inline constexpr char kYoutubeMusicWebApkAppId[] =
+     "jcmmigapnpnikbmnjknhcoageaeinihi";
+-
++inline constexpr char kAOSPPackageInstallerAppId[] =
++    "donkcknnjnogfpgkflcpimonjlgeageh";
+ }  // namespace arc
+ 
+ #endif  // CHROMEOS_ASH_EXPERIENCES_ARC_APP_ARC_APP_CONSTANTS_H_

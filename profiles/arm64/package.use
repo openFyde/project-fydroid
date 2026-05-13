@@ -1,0 +1,7 @@
+sys-devel/arc-build abi_arm_32 abi_arm_64
+x11-libs/arc-libdrm abi_arm_64 abi_arm_32
+media-libs/arc-cros-gralloc abi_arm_64 abi_arm_32
+media-libs/arc-mesa abi_arm_64 abi_arm_32
+media-libs/arc-mesa-vmware abi_arm_64 abi_arm_32
+dev-libs/arc-libelf abi_arm_64 abi_arm_32
+media-libs/arc-mesa-virgl abi_arm_64 abi_arm_32

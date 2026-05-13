@@ -1,0 +1,8 @@
+sys-devel/arc-build abi_x86_32
+media-libs/arc-cros-gralloc abi_x86_32
+sys-devel/arc-llvm abi_x86_32
+media-libs/arc-mesa abi_x86_32 llvm egl gles1 gles2 shared-glapi -video_cards_amdgpu
+media-libs/arc-mesa-iris abi_x86_32
+media-libs/arc-mesa-amd abi_x86_32
+x11-libs/arc-libdrm abi_x86_32 -libkms
+dev-libs/arc-libelf abi_x86_32

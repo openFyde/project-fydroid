@@ -1,0 +1,91 @@
+Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.cc
+===================================================================
+--- src.orig/chromeos/ash/experiences/arc/session/arc_session_impl.cc
++++ src/chromeos/ash/experiences/arc/session/arc_session_impl.cc
+@@ -592,8 +592,13 @@ void ArcSessionImpl::OnSocketCreated(bas
+   }
+ 
+   VLOG(2) << "Socket is created. Starting ARC container";
++  // fydroid-rt: pass upgrade_params_ by copy (not std::move) so OnUpgraded
++  // can retry the call if the host arc-manager service is briefly missing
++  // from D-Bus. UpgradeParams explicitly supports copy "for container
++  // restart" (see arc_upgrade_params.h:39). Retries below reuse the same
++  // upgrade_params_ via this same call site.
+   client_->UpgradeArc(
+-      std::move(upgrade_params_),
++      upgrade_params_,
+       base::BindOnce(&ArcSessionImpl::OnUpgraded, weak_factory_.GetWeakPtr(),
+                      std::move(socket_fd)));
+ }
+@@ -603,10 +608,53 @@ void ArcSessionImpl::OnUpgraded(base::Sc
+   DCHECK_EQ(state_, State::STARTING_FULL_INSTANCE);
+ 
+   if (!result) {
+-    LOG(ERROR) << "Failed to upgrade ARC container";
++    // fydroid-rt: the most common cause of UpgradeArcContainer failure
++    // is that org.chromium.ArcManager has briefly left D-Bus. ArcManager
++    // is upstart-tied to the UI job (start on starting ui / stop on
++    // stopping ui), so any `stop ui` / `start ui` cycle — including the
++    // deploy pattern used during fydroid-rt development — leaves a window
++    // where session_manager's D-Bus calls fail with
++    //   "The name org.chromium.ArcManager was not provided by any
++    //   .service files".
++    //
++    // The pre-patch behavior here was to just log and return, leaving
++    // /run/chrome/arc_bridge.sock bound but with no accept() ever running.
++    // The in-container fydroid_arcbridge then retries connect() every
++    // second forever — the socket file is there with the right perms, but
++    // every attempt returns ECONNREFUSED because there's no listener.
++    //
++    // Retry UpgradeArc with exponential backoff (1, 2, 4, 8 s; ~15 s total)
++    // which easily covers arc-manager's respawn window. Reuse the existing
++    // socket_fd — it was bind()-ed by CreateSocket() and is still valid;
++    // only the upgrade D-Bus needs to succeed before we hand off to
++    // ConnectMojo which will call accept() on it.
++    constexpr int kMaxUpgradeRetries = 4;
++    if (stop_requested_) {
++      LOG(ERROR) << "Failed to upgrade ARC container (stop requested)";
++      return;
++    }
++    if (upgrade_arc_retry_count_ < kMaxUpgradeRetries) {
++      const int delay_seconds = 1 << upgrade_arc_retry_count_;
++      ++upgrade_arc_retry_count_;
++      LOG(WARNING) << "Failed to upgrade ARC container; retry "
++                   << upgrade_arc_retry_count_ << "/" << kMaxUpgradeRetries
++                   << " in " << delay_seconds << "s "
++                   << "(arc-manager may be cycling on D-Bus)";
++      base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++          FROM_HERE,
++          base::BindOnce(&ArcSessionImpl::OnSocketCreated,
++                         weak_factory_.GetWeakPtr(),
++                         std::move(socket_fd)),
++          base::Seconds(delay_seconds));
++      return;
++    }
++    LOG(ERROR) << "Failed to upgrade ARC container after "
++               << kMaxUpgradeRetries << " retries; giving up";
+     return;
+   }
+ 
++  upgrade_arc_retry_count_ = 0;
++
+   VLOG(2) << "ARC instance is successfully upgraded.";
+ 
+   if (stop_requested_) {
+Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.h
+===================================================================
+--- src.orig/chromeos/ash/experiences/arc/session/arc_session_impl.h
++++ src/chromeos/ash/experiences/arc/session/arc_session_impl.h
+@@ -289,6 +289,12 @@ class ArcSessionImpl : public ArcSession
+ 
+   int start_policy_manager_retry_count_ = 0;
+ 
++  // fydroid-rt: number of UpgradeArcContainer retries already attempted on
++  // this ARC session. Bumped by OnUpgraded() when the host arc-manager
++  // service is briefly unavailable (org.chromium.ArcManager not on D-Bus)
++  // during a UI lifecycle gap. Reset on first successful upgrade.
++  int upgrade_arc_retry_count_ = 0;
++
+   // In CONNECTING_MOJO state, this is set to the write side of the pipe
+   // to notify cancelling of the procedure.
+   base::ScopedFD accept_cancel_pipe_;

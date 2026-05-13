@@ -1,0 +1,9 @@
+USE="${USE} android-container-rvc arcpp arc_container_app_killer"
+
+ARC_BASE="/opt/android-r"
+ARC_VERSION_CODENAME="rvc"
+ARC_LLVM_VERSION="11.0.2"
+ARC_VERSION_MAJOR="11"
+ARC_VERSION_MINOR="0"
+ARC_VERSION_PATCH="2"
+ARC_PLATFORM_SDK_VERSION="30"

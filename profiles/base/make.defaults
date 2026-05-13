@@ -1,0 +1,14 @@
+USE=""
+USE="${USE} arc cheets arc_adb_sideloading binder esdfs"
+USE="${USE} -arcpp -android-container-pi"
+USE="${USE} arc_remove_gms arc_fydeos_service arc_preinstall_apk policy_manager"
+
+CHROME_DEV_FLAGS="${CHROME_DEV_FLAGS} disable-arc-opt-in-verification enable-hardware-overlays=single-fullscreen"
+
+# remove chrome dev flags imported from archero, `project-archero/profiles/base/make.defaults` `CHROME_DEV_FLAGS`
+CHROME_REMOVE_FLAGS="${CHROME_REMOVE_FLAGS} --arc-start-mode=always-start-with-no-play-store"
+CHROME_REMOVE_FLAGS="${CHROME_REMOVE_FLAGS} --arc-availability=officially-supported"
+CHROME_REMOVE_FLAGS="${CHROME_REMOVE_FLAGS} --disable-features=ArcAndGuestOsFileTasksUseAppService,ArcFileTasksUseAppService"
+
+COLLISION_IGNORE="$COLLISION_IGNORE
+      /usr/share/arc-setup/config.json"

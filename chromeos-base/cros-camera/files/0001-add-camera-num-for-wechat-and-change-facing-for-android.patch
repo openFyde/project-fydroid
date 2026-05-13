@@ -1,0 +1,164 @@
+Index: hal_adapter/camera_hal_adapter.cc
+===================================================================
+--- hal_adapter.orig/camera_hal_adapter.cc
++++ hal_adapter/camera_hal_adapter.cc
+@@ -1195,13 +1195,16 @@ void CameraHalAdapter::ResetVendorTagOps
+ }
+ 
+ int32_t CameraHalAdapter::SetCallbacks(
+-    mojo::PendingAssociatedRemote<mojom::CameraModuleCallbacks> callbacks) {
++    mojo::PendingAssociatedRemote<mojom::CameraModuleCallbacks> callbacks, bool isAndroid) {
+   DCHECK(camera_module_thread_.task_runner()->BelongsToCurrentThread());
+   TRACE_HAL_ADAPTER();
+ 
+   auto callbacks_delegate =
+       std::make_unique<CameraModuleCallbacksAssociatedDelegate>(
+           camera_module_callbacks_thread_.task_runner());
++  if (isAndroid) {
++    callbacks_delegate->SetForAndroid();
++  }
+   uint32_t callbacks_id = callbacks_id_++;
+   callbacks_delegate->Bind(
+       std::move(callbacks),
+Index: hal_adapter/camera_hal_adapter.h
+===================================================================
+--- hal_adapter.orig/camera_hal_adapter.h
++++ hal_adapter/camera_hal_adapter.h
+@@ -108,7 +108,7 @@ class CameraHalAdapter {
+   // with the same message pipe as CameraModule which guarantees FIFO order. See
+   // b/169324225 for context.
+   int32_t SetCallbacks(
+-      mojo::PendingAssociatedRemote<mojom::CameraModuleCallbacks> callbacks);
++      mojo::PendingAssociatedRemote<mojom::CameraModuleCallbacks> callbacks, bool isAndroid = false);
+ 
+   void SetAutoFramingState(mojom::CameraAutoFramingState enabled);
+ 
+Index: hal_adapter/camera_module_callbacks_associated_delegate.cc
+===================================================================
+--- hal_adapter.orig/camera_module_callbacks_associated_delegate.cc
++++ hal_adapter/camera_module_callbacks_associated_delegate.cc
+@@ -27,6 +27,18 @@ CameraModuleCallbacksAssociatedDelegate:
+ void CameraModuleCallbacksAssociatedDelegate::CameraDeviceStatusChange(
+     int camera_id, int new_status) {
+   TRACE_HAL_ADAPTER();
++  if (isAndroid_) {
++    if (camera_id == 0) {
++      auto future = cros::Future<void>::Create(&relay_);
++      task_runner_->PostTask(
++          FROM_HERE, base::BindOnce(&CameraModuleCallbacksAssociatedDelegate::
++                                        CameraDeviceStatusChangeOnThread,
++                                    weak_ptr_factory_.GetWeakPtr(), camera_id, new_status,
++                                    cros::GetFutureCallback(future)));
++      future->Wait();
++    }
++    camera_id += 1;
++  }
+   auto future = cros::Future<void>::Create(&relay_);
+   task_runner_->PostTask(
+       FROM_HERE, base::BindOnce(&CameraModuleCallbacksAssociatedDelegate::
+@@ -39,6 +51,18 @@ void CameraModuleCallbacksAssociatedDele
+ void CameraModuleCallbacksAssociatedDelegate::TorchModeStatusChange(
+     int camera_id, int new_status) {
+   TRACE_HAL_ADAPTER();
++  if (isAndroid_) {
++    if (camera_id == 0) {
++      auto future = cros::Future<void>::Create(&relay_);
++      task_runner_->PostTask(
++          FROM_HERE, base::BindOnce(&CameraModuleCallbacksAssociatedDelegate::
++                                        TorchModeStatusChangeOnThread,
++                                    weak_ptr_factory_.GetWeakPtr(), camera_id, new_status,
++                                    cros::GetFutureCallback(future)));
++      future->Wait();
++    }
++    camera_id += 1;
++  }
+   auto future = cros::Future<void>::Create(&relay_);
+   task_runner_->PostTask(
+       FROM_HERE, base::BindOnce(&CameraModuleCallbacksAssociatedDelegate::
+Index: hal_adapter/camera_module_callbacks_associated_delegate.h
+===================================================================
+--- hal_adapter.orig/camera_module_callbacks_associated_delegate.h
++++ hal_adapter/camera_module_callbacks_associated_delegate.h
+@@ -32,6 +32,8 @@ class CameraModuleCallbacksAssociatedDel
+ 
+   void TorchModeStatusChange(int camera_id, int new_status);
+ 
++  void SetForAndroid() { isAndroid_ = true; };
++
+  private:
+   void CameraDeviceStatusChangeOnThread(int camera_id,
+                                         int new_status,
+@@ -42,6 +44,7 @@ class CameraModuleCallbacksAssociatedDel
+                                      base::OnceClosure callback);
+ 
+   cros::CancellationRelay relay_;
++  bool isAndroid_ = false;
+ 
+   base::WeakPtrFactory<CameraModuleCallbacksAssociatedDelegate>
+       weak_ptr_factory_{this};
+Index: hal_adapter/camera_module_delegate.cc
+===================================================================
+--- hal_adapter.orig/camera_module_delegate.cc
++++ hal_adapter/camera_module_delegate.cc
+@@ -30,6 +30,9 @@ void CameraModuleDelegate::OpenDevice(
+     int32_t camera_id,
+     mojo::PendingReceiver<mojom::Camera3DeviceOps> device_ops_receiver,
+     OpenDeviceCallback callback) {
++  if (camera_client_type_ == mojom::CameraClientType::ANDROID && camera_id > 0) {
++    camera_id -= 1;
++  }
+   DCHECK(task_runner_->BelongsToCurrentThread());
+   TRACE_HAL_ADAPTER();
+   std::move(callback).Run(camera_hal_adapter_->OpenDevice(
+@@ -40,16 +43,31 @@ void CameraModuleDelegate::GetNumberOfCa
+     GetNumberOfCamerasCallback callback) {
+   DCHECK(task_runner_->BelongsToCurrentThread());
+   TRACE_HAL_ADAPTER();
+-  std::move(callback).Run(camera_hal_adapter_->GetNumberOfCameras());
++  int num = camera_hal_adapter_->GetNumberOfCameras();
++  if (camera_client_type_ == mojom::CameraClientType::ANDROID) {
++    num += 1;
++  }
++  std::move(callback).Run(num);
+ }
+ 
+ void CameraModuleDelegate::GetCameraInfo(int32_t camera_id,
+                                          GetCameraInfoCallback callback) {
+   DCHECK(task_runner_->BelongsToCurrentThread());
+   TRACE_HAL_ADAPTER();
++  int32_t origin_camera_id = camera_id;
++  if (camera_client_type_ == mojom::CameraClientType::ANDROID && camera_id > 0) {
++    camera_id -= 1;
++  }
+   mojom::CameraInfoPtr camera_info;
+   int32_t result = camera_hal_adapter_->GetCameraInfo(camera_id, &camera_info,
+                                                       camera_client_type_);
++  if (camera_client_type_ == mojom::CameraClientType::ANDROID && origin_camera_id == 0) {
++    for (size_t i = 0; i < camera_info->static_camera_characteristics->entry_count; ++i) {
++      if ((camera_info->static_camera_characteristics->entries.value())[i]->tag == cros::mojom::CameraMetadataTag::ANDROID_LENS_FACING) {
++        (camera_info->static_camera_characteristics->entries.value())[i]->data.data()[0] = static_cast<uint8_t>(cros::mojom::AndroidLensFacing::ANDROID_LENS_FACING_BACK);
++      }
++    }
++  }
+   std::move(callback).Run(result, std::move(camera_info));
+ }
+ 
+@@ -64,6 +82,9 @@ void CameraModuleDelegate::SetCallbacks(
+ void CameraModuleDelegate::SetTorchMode(int32_t camera_id,
+                                         bool enabled,
+                                         SetTorchModeCallback callback) {
++  if (camera_client_type_ == mojom::CameraClientType::ANDROID && camera_id > 0) {
++    camera_id -= 1;
++  }
+   DCHECK(task_runner_->BelongsToCurrentThread());
+   TRACE_HAL_ADAPTER();
+   std::move(callback).Run(
+@@ -91,7 +112,7 @@ void CameraModuleDelegate::SetCallbacksA
+   DCHECK(task_runner_->BelongsToCurrentThread());
+   TRACE_HAL_ADAPTER();
+   std::move(callback).Run(
+-      camera_hal_adapter_->SetCallbacks(std::move(callbacks)));
++      camera_hal_adapter_->SetCallbacks(std::move(callbacks), camera_client_type_ == mojom::CameraClientType::ANDROID));
+ }
+ 
+ }  // namespace cros

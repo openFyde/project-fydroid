@@ -1,0 +1,46 @@
+Push the current network state to ARC when the mojo bridge connects.
+
+ArcNetHostImpl::OnConnectionReady() previously only set up observers
+(NetworkStateHandler, NetworkConnectionHandler, PatchPanelClient) and
+relied on shill state-change events to forward ActiveNetworksChanged
+to ARC. That works on WiFi hosts because association/DHCP/captive-portal
+probing always produces state transitions after the ARC mojo bridge
+finishes its handshake.
+
+It breaks on Ethernet hosts (notably fydroid-rt VM guests under VMware
+Fusion on Apple Silicon): by the time ARC connects, shill has already
+considered eth0 "online" for minutes. No further state-change events
+fire, so ActiveNetworksChanged is never sent and ARC's ConnectivityService
+sits with "Active default network: none / Current Networks: (empty)"
+forever — every app in the container reports "no internet" even though
+the host is fully online and reaching the network via the same path.
+
+A manual `flimflam.Manager.DisableTechnology` + `EnableTechnology` of
+ethernet immediately produces a NetworkListChanged → ActiveNetworksChanged
+push, after which the container is fully connected. This patch performs
+the equivalent flush automatically at the end of OnConnectionReady() so
+ARC starts with a correct snapshot regardless of whether the host
+network is already steady-state.
+
+Index: src/chromeos/ash/experiences/arc/net/arc_net_host_impl.cc
+===================================================================
+--- src.orig/chromeos/ash/experiences/arc/net/arc_net_host_impl.cc
++++ src/chromeos/ash/experiences/arc/net/arc_net_host_impl.cc
+@@ -322,6 +322,17 @@ void ArcNetHostImpl::OnConnectionReady()
+   ash::PatchPanelClient::Get()->AddObserver(this);
+
+   SetUpFlags();
++
++  // Push the current network state to ARC. OnConnectionReady() only sets up
++  // observers; from this point on, ActiveNetworksChanged is forwarded via
++  // shill state-change events. But if every host network is already settled
++  // (typical for wired/Ethernet hosts where the link is "online" before the
++  // ARC mojo bridge connects), no further shill events ever fire and ARC
++  // sees an empty Current Networks set forever — every app in the container
++  // shows "no internet". Flush the current active-networks list once here so
++  // ARC starts with a correct snapshot; subsequent updates flow through the
++  // observer path as before.
++  NetworkListChanged();
+ }
+
+ void ArcNetHostImpl::SetUpFlags() {

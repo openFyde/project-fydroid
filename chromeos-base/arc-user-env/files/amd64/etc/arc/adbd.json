@@ -1,0 +1,8 @@
+{
+  "usbProductId": "0x520B",
+  "kernelModules": [
+    {
+      "name": "usb_f_fs"
+    }
+  ]
+}

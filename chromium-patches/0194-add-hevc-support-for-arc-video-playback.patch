@@ -1,0 +1,25 @@
+Index: src/media/gpu/chromeos/video_decoder_pipeline.cc
+===================================================================
+--- src.orig/media/gpu/chromeos/video_decoder_pipeline.cc
++++ src/media/gpu/chromeos/video_decoder_pipeline.cc
+@@ -275,7 +275,19 @@ std::unique_ptr<VideoDecoder> VideoDecod
+ #if BUILDFLAG(USE_VAAPI)
+   create_decoder_function_cb = base::BindOnce(&VaapiVideoDecoder::Create);
+ #elif BUILDFLAG(USE_V4L2_CODEC)
+-  create_decoder_function_cb = base::BindOnce(&V4L2VideoDecoder::Create);
++  // Match the browser path in Create() above: prefer the new
++  // V4L2StatefulVideoDecoder when the platform exposes a stateful V4L2
++  // device (e.g. libv4l-rkmpp on Rockchip). The legacy V4L2VideoDecoder
++  // only knows how to validate HEVC against its own enumerated profile
++  // list, which the legacy stateful backend doesn't populate for HEVC,
++  // so HEVC requests from ARC fail with PLATFORM_FAILURE even though
++  // the same /dev/video-dec0 serves HEVC fine to the browser path.
++  if (IsV4L2DecoderStateful()) {
++    create_decoder_function_cb =
++        base::BindOnce(&V4L2StatefulVideoDecoder::Create);
++  } else {
++    create_decoder_function_cb = base::BindOnce(&V4L2VideoDecoder::Create);
++  }
+ #else
+   return nullptr;
+ #endif

@@ -1,0 +1,22 @@
+Index: src/chrome/browser/ash/app_list/arc/arc_app_list_prefs.cc
+===================================================================
+--- src.orig/chrome/browser/ash/app_list/arc/arc_app_list_prefs.cc
++++ src/chrome/browser/ash/app_list/arc/arc_app_list_prefs.cc
+@@ -584,7 +584,16 @@ ArcAppListPrefs::ArcAppListPrefs(
+ 
+   DCHECK(arc::IsArcAllowedForProfile(profile));
+ 
+-  const std::vector<std::string> existing_app_ids = GetAppIds();
++  // Seed tracked_apps_ directly from the persisted pref dict. GetAppIds()
++  // gates on IsArcAlive() / IsArcAndroidEnabledForProfile() and falls into a
++  // chicken-and-egg branch that filters by tracked_apps_ — which is empty
++  // here. If ArcSessionManager isn't yet allowed at this construction point
++  // (true on fydroid-rt), tracked_apps_ stays empty for the entire session,
++  // and every app the first ARC instance pushes through AddAppAndShortcut()
++  // fires OnAppRegistered as if newly installed. The shelf then treats every
++  // app as a fresh install on every boot. Reading from kArcApps directly
++  // restores cross-boot continuity regardless of ARC startup timing.
++  const std::vector<std::string> existing_app_ids = GetAppIdsNoArcEnabledCheck();
+   tracked_apps_.insert(existing_app_ids.begin(), existing_app_ids.end());
+ 
+   // Not always set in unit_tests

@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Refresh the SELinux cil files and arc_file_contexts in this directory from
+# an AOSP build's output. Run after rebuilding `m systemrawimage vendorrawimage`
+# (or any time vendor/plat sepolicy changes) to stage updated artefacts for
+# the chromeos-base/android-container-rvc package.
+#
+# Usage:
+#   update_from_aosp.sh <aosp-root> [product]
+#
+# Examples:
+#   update_from_aosp.sh ~/aosp11
+#   update_from_aosp.sh ~/aosp11 fydroid-rt_arm64
+
+set -euo pipefail
+
+usage() {
+    sed -n '/^# Usage:/,/^$/p' "$0" | sed 's/^# \?//'
+    exit "${1:-2}"
+}
+
+[[ $# -ge 1 && $# -le 2 ]] || usage
+[[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && usage 0
+
+AOSP_ROOT="$(realpath "$1")"
+[[ -d "$AOSP_ROOT" ]] || { echo "error: $AOSP_ROOT is not a directory" >&2; exit 1; }
+
+PRODUCT_ROOT="$AOSP_ROOT/out/target/product"
+[[ -d "$PRODUCT_ROOT" ]] || {
+    echo "error: $PRODUCT_ROOT not found — has AOSP been built?" >&2
+    exit 1
+}
+
+# Resolve product dir: explicit arg, else the only subdir, else fail.
+if [[ $# -eq 2 ]]; then
+    PRODUCT="$2"
+else
+    mapfile -t found < <(find "$PRODUCT_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n')
+    if [[ ${#found[@]} -eq 0 ]]; then
+        echo "error: no product dirs under $PRODUCT_ROOT" >&2; exit 1
+    elif [[ ${#found[@]} -gt 1 ]]; then
+        echo "error: multiple products found (${found[*]}); pass one as the second arg" >&2
+        exit 1
+    fi
+    PRODUCT="${found[0]}"
+fi
+
+OUT="$PRODUCT_ROOT/$PRODUCT"
+[[ -d "$OUT" ]] || { echo "error: $OUT not found" >&2; exit 1; }
+
+DST="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+declare -A SRC=(
+    [plat_sepolicy.cil]="$OUT/system/etc/selinux/plat_sepolicy.cil"
+    [mapping.cil]="$OUT/system/etc/selinux/mapping/30.0.cil"
+    [plat_pub_versioned.cil]="$OUT/vendor/etc/selinux/plat_pub_versioned.cil"
+    [vendor_sepolicy.cil]="$OUT/vendor/etc/selinux/vendor_sepolicy.cil"
+)
+
+# Verify everything exists up front so we don't half-update on failure.
+missing=0
+for name in "${!SRC[@]}"; do
+    if [[ ! -f "${SRC[$name]}" ]]; then
+        echo "error: missing source: ${SRC[$name]}" >&2
+        missing=1
+    fi
+done
+PLAT_FC="$OUT/system/etc/selinux/plat_file_contexts"
+VENDOR_FC="$OUT/vendor/etc/selinux/vendor_file_contexts"
+for f in "$PLAT_FC" "$VENDOR_FC"; do
+    [[ -f "$f" ]] || { echo "error: missing source: $f" >&2; missing=1; }
+done
+(( missing == 0 )) || exit 1
+
+echo "Source: $OUT"
+echo "Target: $DST"
+echo
+
+for name in plat_sepolicy.cil mapping.cil plat_pub_versioned.cil vendor_sepolicy.cil; do
+    cp -- "${SRC[$name]}" "$DST/$name"
+    printf '  %-25s  %8d bytes\n' "$name" "$(stat -c '%s' "$DST/$name")"
+done
+
+# Paths that CrOS host policy also defines. Concatenating the AOSP entries
+# blind produces:
+#   - "Multiple same specifications" warnings (same label, both sides) which
+#     this version of setfiles refuses to parse, and
+#   - "Multiple different specifications" errors for /dev/iio:device and
+#     /dev/urandom where CrOS uses cros_iio_device / urandom_device but AOSP
+#     uses iio_device / random_device.
+# Strip the AOSP entries for these paths so the CrOS side wins; the host
+# devices are owned by CrOS at runtime anyway.
+CROS_OWNED_PATHS_RE='^(/sys|/dev/(console|input\(/\.\*\)\?|iio:device\[0-9\]\+|kmsg|null|ptmx|pts\(/\.\*\)\?|random|snd\(/\.\*\)\?|urandom|zero))[[:space:]]'
+
+cat -- "$PLAT_FC" "$VENDOR_FC" \
+    | grep -vE "$CROS_OWNED_PATHS_RE" \
+    > "$DST/arc_file_contexts"
+printf '  %-25s  %8d bytes  (= plat + vendor file_contexts, CrOS-owned filtered)\n' \
+    "arc_file_contexts" "$(stat -c '%s' "$DST/arc_file_contexts")"
+
+echo
+echo "Done."

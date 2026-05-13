@@ -1,0 +1,4 @@
+MULTILIB_ABIS="arm64 arm"
+DEFAULT_ABI="arm64"
+IUSE_IMPLICIT="abi_arm_64"
+ABI="arm64"

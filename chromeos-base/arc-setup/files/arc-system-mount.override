@@ -1,0 +1,2 @@
+pre-start exec /usr/sbin/mount_arc_root.sh ${UPSTART_JOB}
+post-stop exec /usr/sbin/umount_arc_root.sh ${UPSTART_JOB}

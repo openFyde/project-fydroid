@@ -1,0 +1,701 @@
+type FULL
+map key 1 ESCAPE
+map key 2 1
+map key 3 2
+map key 4 3
+map key 5 4
+map key 6 5
+map key 7 6
+map key 8 7
+map key 9 8
+map key 10 9
+map key 11 0
+map key 12 MINUS
+map key 13 ALT_RIGHT
+map key 14 DEL
+map key 15 TAB
+map key 16 X
+map key 17 V
+map key 18 L
+map key 19 C
+map key 20 W
+map key 21 K
+map key 22 H
+map key 23 G
+map key 24 F
+map key 25 Q
+map key 26 GRAVE
+map key 27 EQUALS
+map key 28 ENTER
+map key 29 CTRL_LEFT
+map key 30 U
+map key 31 I
+map key 32 A
+map key 33 E
+map key 34 O
+map key 35 S
+map key 36 N
+map key 37 R
+map key 38 T
+map key 39 D
+map key 40 Y
+map key 41 LEFT_BRACKET
+map key 42 SHIFT_LEFT
+map key 43 RIGHT_BRACKET
+map key 44 BACKSLASH
+map key 45 SEMICOLON
+map key 46 APOSTROPHE
+map key 47 P
+map key 48 Z
+map key 49 B
+map key 50 M
+map key 51 COMMA
+map key 52 PERIOD
+map key 53 J
+map key 54 SHIFT_RIGHT
+map key 55 NUMPAD_MULTIPLY
+map key 56 ALT_LEFT
+map key 57 SPACE
+map key 58 SLASH
+map key 59 BACK
+map key 60 FORWARD
+map key 61 F3
+map key 62 F4
+map key 63 APP_SWITCH
+map key 64 BRIGHTNESS_DOWN
+map key 65 BRIGHTNESS_UP
+map key 66 VOLUME_MUTE
+map key 67 VOLUME_DOWN
+map key 68 VOLUME_UP
+map key 69 TAB
+map key 70 SCROLL_LOCK
+map key 71 NUMPAD_7
+map key 72 NUMPAD_8
+map key 73 NUMPAD_9
+map key 74 NUMPAD_SUBTRACT
+map key 75 NUMPAD_4
+map key 76 NUMPAD_5
+map key 77 NUMPAD_6
+map key 78 NUMPAD_ADD
+map key 79 NUMPAD_1
+map key 80 NUMPAD_2
+map key 81 NUMPAD_3
+map key 82 NUMPAD_0
+map key 83 NUMPAD_COMMA
+map key 87 F11
+map key 88 F12
+map key 92 HENKAN
+map key 93 KATAKANA_HIRAGANA
+map key 94 MUHENKAN
+map key 96 NUMPAD_ENTER
+map key 97 CTRL_RIGHT
+map key 98 NUMPAD_DIVIDE
+map key 100 SWITCH_CHARSET
+map key 102 MOVE_HOME
+map key 103 DPAD_UP
+map key 104 PAGE_UP
+map key 105 DPAD_LEFT
+map key 106 DPAD_RIGHT
+map key 107 MOVE_END
+map key 108 DPAD_DOWN
+map key 109 PAGE_DOWN
+map key 110 INSERT
+map key 111 FORWARD_DEL
+map key 113 VOLUME_MUTE
+map key 114 VOLUME_DOWN
+map key 115 VOLUME_UP
+map key 116 POWER
+map key 117 NUMPAD_EQUALS
+map key 119 BREAK
+map key 121 NUMPAD_COMMA
+map key 125 CAPS_LOCK
+map key 126 META_RIGHT
+map key 127 MENU
+map key 138 HELP
+map key 139 MENU
+map key 140 CALCULATOR
+map key 142 SLEEP
+map key 143 WAKEUP
+map key 150 EXPLORER
+map key 152 POWER
+map key 155 ENVELOPE
+map key 156 BOOKMARK
+map key 158 BACK
+map key 159 FORWARD
+map key 161 MEDIA_EJECT
+map key 162 MEDIA_EJECT
+map key 163 MEDIA_NEXT
+map key 164 MEDIA_PLAY_PAUSE
+map key 165 MEDIA_PREVIOUS
+map key 166 MEDIA_STOP
+map key 167 MEDIA_RECORD
+map key 168 MEDIA_REWIND
+map key 169 CALL
+map key 171 MUSIC
+map key 172 HOME
+map key 173 REFRESH
+map key 177 PAGE_UP
+map key 178 PAGE_DOWN
+map key 179 NUMPAD_LEFT_PAREN
+map key 180 NUMPAD_RIGHT_PAREN
+map key 183 MUSIC
+map key 195 META_LEFT
+map key 200 MEDIA_PLAY
+map key 201 MEDIA_PAUSE
+map key 207 MEDIA_PLAY
+map key 208 MEDIA_FAST_FORWARD
+map key 212 CAMERA
+map key 215 ENVELOPE
+map key 217 SEARCH
+map key 224 BRIGHTNESS_DOWN
+map key 225 BRIGHTNESS_UP
+map key 226 HEADSETHOOK
+
+key 0 {
+    label: '\u0030'
+    base: '\u0030'
+    shift: '\u201d'
+    capslock: '\u0030'
+    ralt: '\u002a'
+    ralt+shift: '\u002a'
+    ralt+capslock: '\u002a'
+}
+
+key 1 {
+    label: '\u0031'
+    base: '\u0031'
+    shift: '\u00b0'
+    capslock: '\u0031'
+    ralt: '\u00aa'
+    ralt+capslock: '\u00aa'
+}
+
+key 2 {
+    label: '\u0032'
+    base: '\u0032'
+    shift: '\u00a7'
+    capslock: '\u0032'
+    ralt: '\u00ba'
+    ralt+capslock: '\u00ba'
+}
+
+key 3 {
+    label: '\u0033'
+    base: '\u0033'
+    shift: '\u2113'
+    capslock: '\u0033'
+    ralt: '\u2116'
+    ralt+capslock: '\u2116'
+}
+
+key 4 {
+    label: '\u0034'
+    base: '\u0034'
+    shift: '\u00bb'
+    capslock: '\u0034'
+}
+
+key 5 {
+    label: '\u0035'
+    base: '\u0035'
+    shift: '\u00ab'
+    capslock: '\u0035'
+    ralt: '\u00b7'
+    ralt+capslock: '\u00b7'
+}
+
+key 6 {
+    label: '\u0036'
+    base: '\u0036'
+    shift: '\u0024'
+    capslock: '\u0036'
+    ralt: '\u00a3'
+    ralt+capslock: '\u00a3'
+}
+
+key 7 {
+    label: '\u0037'
+    base: '\u0037'
+    shift: '\u20ac'
+    capslock: '\u0037'
+    ralt: '\u00a4'
+    ralt+capslock: '\u00a4'
+}
+
+key 8 {
+    label: '\u0038'
+    base: '\u0038'
+    shift: '\u201e'
+    capslock: '\u0038'
+    ralt: '\u0009'
+    ralt+capslock: '\u0009'
+}
+
+key 9 {
+    label: '\u0039'
+    base: '\u0039'
+    shift: '\u201c'
+    capslock: '\u0039'
+    ralt: '\u002f'
+    ralt+shift: '\u002f'
+    ralt+capslock: '\u002f'
+}
+
+key A {
+    label: '\u0061'
+    base: '\u0061'
+    shift: '\u0041'
+    capslock: '\u0061'
+}
+
+key B {
+    label: '\u0062'
+    base: '\u0062'
+    shift: '\u0042'
+    capslock: '\u0062'
+    ralt: '\u003a'
+    ralt+capslock: '\u003a'
+}
+
+key C {
+    label: '\u0063'
+    base: '\u0063'
+    shift: '\u0043'
+    capslock: '\u0063'
+    ralt: '\u007f'
+    ralt+shift: '\u007f'
+    ralt+capslock: '\u007f'
+}
+
+key D {
+    label: '\u0064'
+    base: '\u0064'
+    shift: '\u0044'
+    capslock: '\u0064'
+    ralt: '\u002c'
+    ralt+shift: '\u002c'
+    ralt+capslock: '\u002c'
+}
+
+key E {
+    label: '\u0065'
+    base: '\u0065'
+    shift: '\u0045'
+    capslock: '\u0065'
+}
+
+key F {
+    label: '\u0066'
+    base: '\u0066'
+    shift: '\u0046'
+    capslock: '\u0066'
+    ralt: '\u0039'
+    ralt+shift: '\u0039'
+    ralt+capslock: '\u0039'
+}
+
+key G {
+    label: '\u0067'
+    base: '\u0067'
+    shift: '\u0047'
+    capslock: '\u0067'
+    ralt: '\u0038'
+    ralt+shift: '\u0038'
+    ralt+capslock: '\u0038'
+}
+
+key H {
+    label: '\u0068'
+    base: '\u0068'
+    shift: '\u0048'
+    capslock: '\u0068'
+    ralt: '\u0037'
+    ralt+shift: '\u0037'
+    ralt+capslock: '\u0037'
+}
+
+key I {
+    label: '\u0069'
+    base: '\u0069'
+    shift: '\u0049'
+    capslock: '\u0069'
+}
+
+key J {
+    label: '\u006a'
+    base: '\u006a'
+    shift: '\u004a'
+    capslock: '\u006a'
+    ralt: '\u003b'
+    ralt+capslock: '\u003b'
+}
+
+key K {
+    label: '\u006b'
+    base: '\u006b'
+    shift: '\u004b'
+    capslock: '\u006b'
+    ralt: '\u00a1'
+    ralt+capslock: '\u00a1'
+}
+
+key L {
+    label: '\u006c'
+    base: '\u006c'
+    shift: '\u004c'
+    capslock: '\u006c'
+}
+
+key M {
+    label: '\u006d'
+    base: '\u006d'
+    shift: '\u004d'
+    capslock: '\u006d'
+    ralt: '\u0031'
+    ralt+shift: '\u0031'
+    ralt+capslock: '\u0031'
+}
+
+key N {
+    label: '\u006e'
+    base: '\u006e'
+    shift: '\u004e'
+    capslock: '\u006e'
+    ralt: '\u0034'
+    ralt+shift: '\u0034'
+    ralt+capslock: '\u0034'
+}
+
+key O {
+    label: '\u006f'
+    base: '\u006f'
+    shift: '\u004f'
+    capslock: '\u006f'
+}
+
+key P {
+    label: '\u0070'
+    base: '\u0070'
+    shift: '\u0050'
+    capslock: '\u0070'
+    ralt: '\u000d'
+    ralt+shift: '\u000d'
+    ralt+capslock: '\u000d'
+}
+
+key Q {
+    label: '\u0071'
+    base: '\u0071'
+    shift: '\u0051'
+    capslock: '\u0071'
+    ralt: '\u002b'
+    ralt+shift: '\u002b'
+    ralt+capslock: '\u002b'
+}
+
+key R {
+    label: '\u0072'
+    base: '\u0072'
+    shift: '\u0052'
+    capslock: '\u0072'
+    ralt: '\u0035'
+    ralt+shift: '\u0035'
+    ralt+capslock: '\u0035'
+}
+
+key S {
+    label: '\u0073'
+    base: '\u0073'
+    shift: '\u0053'
+    capslock: '\u0073'
+    ralt: '\u00bf'
+    ralt+capslock: '\u00bf'
+}
+
+key T {
+    label: '\u0074'
+    base: '\u0074'
+    shift: '\u0054'
+    capslock: '\u0074'
+    ralt: '\u0036'
+    ralt+shift: '\u0036'
+    ralt+capslock: '\u0036'
+}
+
+key U {
+    label: '\u0075'
+    base: '\u0075'
+    shift: '\u0055'
+    capslock: '\u0075'
+}
+
+key V {
+    label: '\u0076'
+    base: '\u0076'
+    shift: '\u0056'
+    capslock: '\u0076'
+    ralt: '\u0008'
+    ralt+shift: '\u0008'
+    ralt+capslock: '\u0008'
+}
+
+key W {
+    label: '\u0077'
+    base: '\u0077'
+    shift: '\u0057'
+    capslock: '\u0077'
+}
+
+key X {
+    label: '\u0078'
+    base: '\u0078'
+    shift: '\u0058'
+    capslock: '\u0078'
+}
+
+key Y {
+    label: '\u0079'
+    base: '\u0079'
+    shift: '\u0059'
+    capslock: '\u0079'
+    ralt: '\u002e'
+    ralt+shift: '\u002e'
+    ralt+capslock: '\u002e'
+}
+
+key Z {
+    label: '\u007a'
+    base: '\u007a'
+    shift: '\u005a'
+    capslock: '\u007a'
+}
+
+key COMMA {
+    label: '\u002c'
+    base: '\u002c'
+    shift: '\u2013'
+    capslock: '\u002c'
+    ralt: '\u0032'
+    ralt+shift: '\u0032'
+    ralt+capslock: '\u0032'
+}
+
+key PERIOD {
+    label: '\u002e'
+    base: '\u002e'
+    shift: '\u2022'
+    capslock: '\u002e'
+    ralt: '\u0033'
+    ralt+shift: '\u0033'
+    ralt+capslock: '\u0033'
+}
+
+key TAB {
+    label:     '\t'
+    base:      '\t'
+}
+
+key SPACE {
+    label: '\u0020'
+    base: '\u0020'
+    shift: '\u0020'
+    capslock: '\u0020'
+    ralt: '\u0030'
+    ralt+shift: '\u0030'
+    ralt+capslock: '\u0030'
+}
+
+key ENTER {
+    label:     '\n'
+    base:      '\n'
+}
+
+key DEL {
+    ctrl+alt:  fallback BACK
+}
+
+key GRAVE {
+    label: '\u00df'
+    base: '\u00df'
+    shift: '\u1e9e'
+    capslock: '\u00df'
+    ralt: '\u2212'
+    ralt+capslock: '\u2212'
+}
+
+key MINUS {
+    label: '\u002d'
+    base: '\u002d'
+    shift: '\u2014'
+    capslock: '\u002d'
+    ralt: '\u002d'
+    ralt+shift: '\u002d'
+    ralt+capslock: '\u002d'
+}
+
+key BACKSLASH {
+    label: '\u00fc'
+    base: '\u00fc'
+    shift: '\u00dc'
+    capslock: '\u00fc'
+    ralt: '\u001b'
+    ralt+shift: '\u001b'
+    ralt+capslock: '\u001b'
+}
+
+key SEMICOLON {
+    label: '\u00f6'
+    base: '\u00f6'
+    shift: '\u00d6'
+    capslock: '\u00f6'
+    ralt: '\u0009'
+    ralt+shift: '\u0009'
+    ralt+capslock: '\u0009'
+}
+
+key APOSTROPHE {
+    label: '\u00e4'
+    base: '\u00e4'
+    shift: '\u00c4'
+    capslock: '\u00e4'
+}
+
+key ESCAPE {
+    base:      none
+    alt, meta: fallback HOME
+    ctrl:      fallback MENU
+}
+
+key NUMPAD_0 {
+    label: '\u0030'
+    base: '\u0030'
+    shift: '\u2423'
+    capslock: '\u0030'
+}
+
+key NUMPAD_1 {
+    label: '\u0031'
+    base: '\u0031'
+    shift: '\u2666'
+    capslock: '\u0031'
+}
+
+key NUMPAD_2 {
+    label: '\u0032'
+    base: '\u0032'
+    shift: '\u2665'
+    capslock: '\u0032'
+}
+
+key NUMPAD_3 {
+    label: '\u0033'
+    base: '\u0033'
+    shift: '\u2660'
+    capslock: '\u0033'
+}
+
+key NUMPAD_4 {
+    label: '\u0034'
+    base: '\u0034'
+    shift: '\u2663'
+    capslock: '\u0034'
+}
+
+key NUMPAD_5 {
+    label: '\u0035'
+    base: '\u0035'
+    shift: '\u20ac'
+    capslock: '\u0035'
+}
+
+key NUMPAD_6 {
+    label: '\u0036'
+    base: '\u0036'
+    shift: '\u2023'
+    capslock: '\u0036'
+}
+
+key NUMPAD_7 {
+    label: '\u0037'
+    base: '\u0037'
+    shift: '\u2714'
+    capslock: '\u0037'
+}
+
+key NUMPAD_8 {
+    label: '\u0038'
+    base: '\u0038'
+    shift: '\u2718'
+    capslock: '\u0038'
+}
+
+key NUMPAD_9 {
+    label: '\u0039'
+    base: '\u0039'
+    shift: '\u2020'
+    capslock: '\u0039'
+}
+
+key NUMPAD_DIVIDE {
+    label: '\u002f'
+    base: '\u002f'
+    shift: '\u002f'
+    capslock: '\u002f'
+    ralt: '\u2215'
+    ralt+capslock: '\u2215'
+}
+
+key NUMPAD_MULTIPLY {
+    label: '\u002a'
+    base: '\u002a'
+    shift: '\u002a'
+    capslock: '\u002a'
+    ralt: '\u00d7'
+    ralt+capslock: '\u00d7'
+}
+
+key NUMPAD_SUBTRACT {
+    label: '\u002d'
+    base: '\u002d'
+    shift: '\u002d'
+    capslock: '\u002d'
+    ralt: '\u2216'
+    ralt+capslock: '\u2216'
+}
+
+key NUMPAD_ADD {
+    label: '\u002b'
+    base: '\u002b'
+    shift: '\u002b'
+    capslock: '\u002b'
+    ralt: '\u2213'
+    ralt+capslock: '\u2213'
+}
+
+key NUMPAD_COMMA {
+    label: '\u002e'
+    base: '\u002e'
+    shift: '\u002e'
+    capslock: '\u002e'
+}
+
+key NUMPAD_EQUALS {
+    label: '\u003d'
+    base: '\u003d'
+    capslock: '\u003d'
+}
+
+key NUMPAD_LEFT_PAREN {
+    label: '\u0028'
+    base: '\u0028'
+    shift: '\u0028'
+    capslock: '\u0028'
+}
+
+key NUMPAD_RIGHT_PAREN {
+    label: '\u0029'
+    base: '\u0029'
+    shift: '\u0029'
+    capslock: '\u0029'
+}
+

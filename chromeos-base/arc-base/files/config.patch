@@ -1,0 +1,54 @@
+Index: arc/container/bundle/rvc/config.json
+===================================================================
+--- a/arc/container/bundle/rvc/config.json
++++ b/arc/container/bundle/rvc/config.json
+@@ -198,12 +198,13 @@
+     },
+     {
+       "destination": "/vendor",
+-      "type": "squashfs",
+-      "source": "/opt/google/containers/android/vendor.raw.img",
++      "type": "bind",
++      "source": "/opt/google/containers/android/vendor",
+       "options": [
+-        "loop",
+-        "ro",
+-        "nodev"
++        "rslave",
++        "bind",
++        "exec",
++        "suid"
+       ]
+     },
+     {
+@@ -319,6 +320,14 @@
+       ]
+     },
+     {
++      "destination": "/dev/ttyS2",
++      "type": "bind",
++      "source": "/run/arc/android.manage.fifo",
++      "options": [
++        "bind"
++      ]
++    },
++    {
+       "destination": "/var/run/arc",
+       "type": "tmpfs",
+       "source": "tmpfs",
+@@ -693,6 +702,15 @@
+         "type": "c",
+         "major": 10,
+         "dynamicMinor": true,
++        "fileMode": 438,
++        "uid": 0,
++        "gid": 0
++      },
++      {
++        "path": "/dev/rga",
++        "type": "c",
++        "major": 10,
++        "dynamicMinor": true,
+         "fileMode": 438,
+         "uid": 0,
+         "gid": 0
