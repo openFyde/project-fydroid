@@ -144,6 +144,28 @@ def update_features_json(
           f"[properties updated: {changed}/{len(properties)}]")
 
 
+def normalize_fingerprint_brand(prop_path: Path) -> int:
+    """Rewrite `<key>.fingerprint=Fyde/...` to `<key>.fingerprint=google/...`.
+
+    OpenGApps' installer checks the brand portion of ro.build.fingerprint
+    (the slash-separated prefix). AOSP picks up our BUILD_BRAND as `Fyde`,
+    which OpenGApps rejects. Replace only the brand prefix; the rest of
+    the fingerprint (product/device/version/build-id/build-tags) is left
+    intact so it still uniquely identifies this build.
+
+    Returns the number of lines rewritten.
+    """
+    text = prop_path.read_text(encoding="utf-8")
+    count = text.count("fingerprint=Fyde/")
+    if count == 0:
+        return 0
+    prop_path.write_text(
+        text.replace("fingerprint=Fyde/", "fingerprint=google/"),
+        encoding="utf-8",
+    )
+    return count
+
+
 def synthesize_build_fingerprint(build_prop: Path) -> bool:
     """Append `ro.build.fingerprint=<value>` to build.prop if missing.
 
@@ -197,6 +219,11 @@ def copy_one(src: Path, dst: Path, src_root: Path) -> None:
     if dst.name == "build.prop" and synthesize_build_fingerprint(dst):
         suffix = "  [+ro.build.fingerprint]"
 
+    # Every *.prop: rewrite fingerprint brand `Fyde` -> `google` for OpenGApps.
+    rewritten = normalize_fingerprint_brand(dst)
+    if rewritten:
+        suffix += f"  [fingerprint brand x{rewritten}]"
+
     print(f"  OK    {dst.name:<24}  <-  {src.relative_to(src_root)}{suffix}")
 
 
@@ -237,7 +264,9 @@ def main() -> int:
         except FileNotFoundError:
             failed.append(cros_name)
             continue
-        aosp_props.update(parse_prop_file(src))
+        # Read the DEPLOYED file (post-transform) so features.json picks
+        # up synthesized / rewritten values, not the raw AOSP source.
+        aosp_props.update(parse_prop_file(dst))
 
     if failed:
         print(

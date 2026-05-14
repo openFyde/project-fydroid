@@ -37,6 +37,7 @@ ro.vndk.lite=true
 ro.zygote=zygote64_32
 ro.logd.size.stats=64K
 log.tag.stats_log=I
+ro.boot.container=1
 ro.bionic.arch=arm64
 ro.bionic.cpu_variant=cortex-a76
 ro.bionic.2nd_arch=arm

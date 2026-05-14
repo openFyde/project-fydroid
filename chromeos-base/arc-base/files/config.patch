@@ -1,5 +1,5 @@
-Index: arc/container/bundle/rvc/config.json
-===================================================================
+diff --git a/arc/container/bundle/rvc/config.json b/arc/container/bundle/rvc/config.json
+index 08f97413dc..00bb04270e 100644
 --- a/arc/container/bundle/rvc/config.json
 +++ b/arc/container/bundle/rvc/config.json
 @@ -198,12 +198,13 @@
@@ -21,10 +21,11 @@ Index: arc/container/bundle/rvc/config.json
        ]
      },
      {
-@@ -319,6 +320,14 @@
+@@ -318,6 +319,14 @@
+         "bind"
        ]
      },
-     {
++    {
 +      "destination": "/dev/ttyS2",
 +      "type": "bind",
 +      "source": "/run/arc/android.manage.fifo",
@@ -32,23 +33,40 @@ Index: arc/container/bundle/rvc/config.json
 +        "bind"
 +      ]
 +    },
-+    {
+     {
        "destination": "/var/run/arc",
        "type": "tmpfs",
-       "source": "tmpfs",
-@@ -693,6 +702,15 @@
-         "type": "c",
-         "major": 10,
-         "dynamicMinor": true,
-+        "fileMode": 438,
-+        "uid": 0,
-+        "gid": 0
-+      },
+@@ -697,6 +706,33 @@
+         "uid": 0,
+         "gid": 0
+       },
 +      {
 +        "path": "/dev/rga",
 +        "type": "c",
 +        "major": 10,
 +        "dynamicMinor": true,
-         "fileMode": 438,
-         "uid": 0,
-         "gid": 0
++        "fileMode": 438,
++        "uid": 0,
++        "gid": 0
++      },
++      {
++        "path": "/dev/dma_heap/system",
++        "type": "c",
++        "major": 250,
++        "minor": 0,
++        "fileMode": 438,
++        "uid": 0,
++        "gid": 0
++      },
++      {
++        "path": "/dev/dma_heap/cma",
++        "type": "c",
++        "major": 250,
++        "minor": 1,
++        "fileMode": 438,
++        "uid": 0,
++        "gid": 0
++      },
+       {
+         "path": "/dev/console",
+         "type": "c",

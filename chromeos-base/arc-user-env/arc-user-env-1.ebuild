@@ -12,7 +12,7 @@ SLOT="0"
 KEYWORDS="amd64 arm64"
 
 IUSE="
-    video_cards_rk3588
+    video_cards_rockchip
     video_cards_vmware
     arc-vulkan-ui
     "
@@ -30,7 +30,7 @@ get_source_dir() {
   if use amd64 ; then
     source_dir="${source_dir}/amd64"
   else
-    if use video_cards_rk3588; then
+    if use video_cards_rockchip; then
       source_dir="${source_dir}/fydetab"
     elif use video_cards_vmware; then
       source_dir="${source_dir}/arm64_vmware"
