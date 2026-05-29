@@ -1,15 +1,29 @@
 #!/usr/bin/env bash
-# Refresh the SELinux cil files and arc_file_contexts in this directory from
-# an AOSP build's output. Run after rebuilding `m systemrawimage vendorrawimage`
-# (or any time vendor/plat sepolicy changes) to stage updated artefacts for
-# the chromeos-base/android-container-rvc package.
+# Refresh the SELinux cil files and arc_file_contexts from an AOSP build's
+# output into a PER-BOARD subdirectory of files/, so artefacts for several
+# boards can coexist (the policy and file_contexts differ per board). Run after
+# rebuilding `m systemrawimage vendorrawimage` for the board, to stage updated
+# artefacts for the chromeos-base/android-container-rvc package.
+#
+# The ebuild installs the matching board's files/<board>/ at build time
+# (selected from ARCH + video_cards USE flags), so keep the <board> names in
+# sync with the ebuild:
+#     fydroid-rt_amd64  -> amd64   (CrOS amd64)
+#     fydroid-rt_arm64  -> arm64   (CrOS arm64, video_cards_rockchip)
+#     fydroid-rt_apple  -> apple   (CrOS arm64, video_cards_vmware)
 #
 # Usage:
-#   update_from_aosp.sh <aosp-root> [product]
+#   update_fydroid_selinux_context.sh <aosp-root> [product] [board]
+#
+# - product: AOSP lunch product under out/target/product/. Auto-detected if
+#            only one product is built.
+# - board:   output subdir under files/. Defaults to <product> with the
+#            "fydroid-rt_" prefix stripped (fydroid-rt_amd64 -> amd64).
 #
 # Examples:
-#   update_from_aosp.sh ~/aosp11
-#   update_from_aosp.sh ~/aosp11 fydroid-rt_arm64
+#   update_fydroid_selinux_context.sh ~/aosp11 fydroid-rt_amd64          # -> files/amd64/
+#   update_fydroid_selinux_context.sh ~/aosp11 fydroid-rt_arm64          # -> files/arm64/
+#   update_fydroid_selinux_context.sh ~/aosp11 fydroid-rt_apple apple    # explicit board
 
 set -euo pipefail
 
@@ -18,7 +32,7 @@ usage() {
     exit "${1:-2}"
 }
 
-[[ $# -ge 1 && $# -le 2 ]] || usage
+[[ $# -ge 1 && $# -le 3 ]] || usage
 [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && usage 0
 
 AOSP_ROOT="$(realpath "$1")"
@@ -31,7 +45,7 @@ PRODUCT_ROOT="$AOSP_ROOT/out/target/product"
 }
 
 # Resolve product dir: explicit arg, else the only subdir, else fail.
-if [[ $# -eq 2 ]]; then
+if [[ $# -ge 2 ]]; then
     PRODUCT="$2"
 else
     mapfile -t found < <(find "$PRODUCT_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n')
@@ -44,10 +58,16 @@ else
     PRODUCT="${found[0]}"
 fi
 
+# Board = output subdir. Explicit 3rd arg, else product minus "fydroid-rt_".
+BOARD="${3:-${PRODUCT#fydroid-rt_}}"
+[[ -n "$BOARD" ]] || { echo "error: could not derive board from product '$PRODUCT'" >&2; exit 1; }
+
 OUT="$PRODUCT_ROOT/$PRODUCT"
 [[ -d "$OUT" ]] || { echo "error: $OUT not found" >&2; exit 1; }
 
-DST="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# Per-board destination under files/ (this script's directory).
+FILES_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+DST="$FILES_DIR/$BOARD"
 
 declare -A SRC=(
     [plat_sepolicy.cil]="$OUT/system/etc/selinux/plat_sepolicy.cil"
@@ -71,8 +91,12 @@ for f in "$PLAT_FC" "$VENDOR_FC"; do
 done
 (( missing == 0 )) || exit 1
 
-echo "Source: $OUT"
-echo "Target: $DST"
+mkdir -p "$DST"
+
+echo "Source:  $OUT"
+echo "Product: $PRODUCT"
+echo "Board:   $BOARD"
+echo "Target:  $DST"
 echo
 
 for name in plat_sepolicy.cil mapping.cil plat_pub_versioned.cil vendor_sepolicy.cil; do

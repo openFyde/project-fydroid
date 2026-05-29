@@ -2,7 +2,8 @@ cros_post_src_prepare_arcplus() {
   if [ $PV == "9999" ]; then
     return
   fi
-  eapply ${ARC_BASHRC_FILESDIR}/arc_setup.patch
+  eapply ${ARC_BASHRC_FILESDIR}/001-disable-directly-mount-rootfs.patch
+  eapply ${ARC_BASHRC_FILESDIR}/002-add-support-for-fydroid.patch
   use arc_low_profile && eapply ${FILESDIR}/lowram_profile.patch
 }
 

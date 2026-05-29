@@ -1,0 +1,41 @@
+Index: setup/arc_setup.cc
+===================================================================
+--- setup.orig/arc_setup.cc
++++ setup/arc_setup.cc
+@@ -2315,15 +2315,30 @@ void ArcSetup::BindMountInContainerNames
+   if (binary_translation_type == ArcBinaryTranslationType::HOUDINI) {
+     // system_lib_arm either is empty or contains ndk-translation's libraries.
+     // Since houdini is selected bind-mount its libraries instead.
+-    EXIT_IF(!arc_mounter_->BindMount(
+-        rootfs.Append("vendor/lib/arm"),
+-        rootfs.Append(arc_paths_->system_lib_arm_directory_relative)));
++    //
++    // Some builds ship system/lib/arm as a symlink to /vendor/lib/arm (the
++    // Android-x86 Houdini layout) rather than a real directory. In that case the
++    // libraries are already reachable via the symlink once inside the container,
++    // and bind-mounting onto the symlink fails here because the absolute target
++    // is resolved against the (not-yet-chroot'd) host root. Skip the bind-mount
++    // for the symlink layout.
++    const base::FilePath system_lib_arm =
++        rootfs.Append(arc_paths_->system_lib_arm_directory_relative);
++    if (!base::IsLink(system_lib_arm)) {
++      EXIT_IF(
++          !arc_mounter_->BindMount(rootfs.Append("vendor/lib/arm"),
++                                   system_lib_arm));
++    }
+ 
+     if (kUseHoudini64) {
+       // Bind mount arm64 directory for houdini64.
+-      EXIT_IF(!arc_mounter_->BindMount(
+-          rootfs.Append("vendor/lib64/arm64"),
+-          rootfs.Append(arc_paths_->system_lib64_arm64_directory_relative)));
++      const base::FilePath system_lib64_arm64 =
++          rootfs.Append(arc_paths_->system_lib64_arm64_directory_relative);
++      if (!base::IsLink(system_lib64_arm64)) {
++        EXIT_IF(
++            !arc_mounter_->BindMount(rootfs.Append("vendor/lib64/arm64"),
++                                     system_lib64_arm64));
++      }
+     }
+   }
+ 

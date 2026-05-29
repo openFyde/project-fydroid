@@ -12,7 +12,7 @@ Index: setup/arc_setup.cc
  constexpr char kTestharnessDirectory[] = "/run/arc/testharness";
  constexpr char kUsbDevicesDirectory[] = "/dev/bus/usb";
  constexpr char kZygotePreloadDoneFile[] = ".preload_done";
-@@ -2343,11 +2345,12 @@ void ArcSetup::MountOnOnetimeSetup() {
+@@ -2277,11 +2279,12 @@ void ArcSetup::MountOnOnetimeSetup() {
    // Try to drop as many privileges as possible. If we end up starting ARC,
    // we'll bind-mount the rootfs directory in the container-side with the
    // appropriate flags.
@@ -26,7 +26,7 @@ Index: setup/arc_setup.cc
    unsigned long kBaseFlags =  // NOLINT(runtime/int)
        MS_RDONLY | MS_NOEXEC | MS_NOSUID;
  
-@@ -2367,7 +2370,9 @@ void ArcSetup::MountOnOnetimeSetup() {
+@@ -2301,7 +2304,9 @@ void ArcSetup::MountOnOnetimeSetup() {
  void ArcSetup::UnmountOnOnetimeStop() {
    IGNORE_ERRORS(arc_mounter_->LoopUmount(arc_paths_->obb_rootfs_directory));
    IGNORE_ERRORS(arc_mounter_->LoopUmount(arc_paths_->sdcard_rootfs_directory));
