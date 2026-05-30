@@ -1,0 +1,44 @@
+Enable ARC kiosk feature flags by default for fydroid-rt.
+
+FydeOS r144 with fydroid-rt routes ARC kiosks through the upstream
+ACCOUNT_TYPE_KIOSK_ARCVM=6 path (the legacy ACCOUNT_TYPE_KIOSK_ANDROID_APP=2
+was deprecated and is silently dropped by Chrome r144 at
+device_local_account.cc:184). That path is gated by two feature flags,
+both DISABLED_BY_DEFAULT upstream:
+
+- kHeliumArcvmKiosk: enables the ARCVM kiosk session itself. Without it,
+  type-6 DLAs fail validation and never reach KioskArcvmAppManager.
+
+- kHeliumArcvmKioskDevMode: KioskArcvmAppManager::GetApps() returns an
+  empty AppList when off, so neither the signin-screen picker nor
+  auto-login can resolve the configured kiosk. Upstream's comment says
+  "Should stay disabled by default" because in upstream's mental model
+  this flag exists for "manual launch" debugging on real ARCVM hardware;
+  fydroid-rt's ARC++ container has no separate production gate, so we
+  must flip this too. (See KioskArcvmAppManager::GetApps in
+  chrome/browser/ash/app_mode/arcvm_app/kiosk_arcvm_app_manager.cc.)
+
+Both flags can also be enabled at runtime via /etc/chrome_dev.conf
+(--enable-features=HeliumArcvmKiosk,HeliumArcvmKioskDevMode), which is
+how we've been testing for the last two weeks. This patch promotes that
+to a build-time default so production fydroid images can ship ARC kiosks
+without operator-side chrome_dev.conf tampering.
+
+Index: src/ash/constants/ash_features.cc
+===================================================================
+--- src.orig/ash/constants/ash_features.cc
++++ src/ash/constants/ash_features.cc
+@@ -1023,11 +1023,11 @@ BASE_FEATURE(kHealthdInternalsTabs, base
+ BASE_FEATURE(kHealthdInternalsTabs, base::FEATURE_ENABLED_BY_DEFAULT);
+
+ // Enables Kiosk session for the Helium android app.
+-BASE_FEATURE(kHeliumArcvmKiosk, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kHeliumArcvmKiosk, base::FEATURE_ENABLED_BY_DEFAULT);
+
+ // Enables additional features (e.g. manual launch) for ARCVM Kiosk debugging.
+ // Should stay disabled by default.
+-BASE_FEATURE(kHeliumArcvmKioskDevMode, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kHeliumArcvmKioskDevMode, base::FEATURE_ENABLED_BY_DEFAULT);
+
+ // If enabled, the Help app will render the App Detail Page and entry point.
+ BASE_FEATURE(kHelpAppAppDetailPage, base::FEATURE_ENABLED_BY_DEFAULT);
