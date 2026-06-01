@@ -10,7 +10,7 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.cc
  #include "base/system/sys_info.h"
  #include "base/task/task_traits.h"
  #include "base/task/thread_pool.h"
-@@ -170,6 +171,9 @@ class ArcSessionDelegateImpl : public Ar
+@@ -169,6 +170,9 @@ class ArcSessionDelegateImpl : public ArcSessionImpl::Delegate {
    void GetFreeDiskSpace(GetFreeDiskSpaceCallback callback) override;
    version_info::Channel GetChannel() override;
    std::unique_ptr<ArcClientAdapter> CreateClient() override;
@@ -20,7 +20,7 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.cc
  
   private:
    // Synchronously create a UNIX domain socket. This is designed to run on a
-@@ -392,12 +396,21 @@ ArcSessionImpl::ArcSessionImpl(
+@@ -391,12 +395,21 @@ ArcSessionImpl::ArcSessionImpl(
            base::BindRepeating(&base::GetSystemMemoryInfo)) {
    DCHECK(client_);
    client_->AddObserver(this);
@@ -42,7 +42,7 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.cc
    if (scheduler_configuration_manager_) {  // for testing
      scheduler_configuration_manager_->RemoveObserver(this);
    }
-@@ -504,6 +517,7 @@ void ArcSessionImpl::RequestUpgrade(Upgr
+@@ -503,6 +516,7 @@ void ArcSessionImpl::RequestUpgrade(UpgradeParams params) {
      case State::STARTING_FULL_INSTANCE:
      case State::CONNECTING_MOJO:
      case State::RUNNING_FULL_INSTANCE:
@@ -50,7 +50,7 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.cc
      case State::STOPPED:
        // These mean RequestUpgrade() is called twice or called after
        // stopped, which are invalid operations.
-@@ -665,9 +679,21 @@ void ArcSessionImpl::OnUpgraded(base::Sc
+@@ -664,9 +678,21 @@ void ArcSessionImpl::OnUpgraded(base::ScopedFD socket_fd, bool result) {
  
    VLOG(2) << "Connecting mojo...";
    state_ = State::CONNECTING_MOJO;
@@ -74,7 +74,7 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.cc
    if (!accept_cancel_pipe_.is_valid()) {
      // Failed to post a task to accept() the request.
      StopArcInstance(/*on_shutdown=*/false, /*should_backup_log=*/false);
-@@ -679,7 +705,11 @@ void ArcSessionImpl::OnMojoConnected(
+@@ -678,7 +704,11 @@ void ArcSessionImpl::OnMojoConnected(
      std::unique_ptr<mojom::ArcBridgeHost> arc_bridge_host,
      std::unique_ptr<MojoInvitationManager> invitation_manager) {
    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
@@ -87,7 +87,7 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.cc
    accept_cancel_pipe_.reset();
  
    if (stop_requested_) {
-@@ -689,6 +719,12 @@ void ArcSessionImpl::OnMojoConnected(
+@@ -688,6 +718,12 @@ void ArcSessionImpl::OnMojoConnected(
  
    if (!arc_bridge_host.get()) {
      LOG(ERROR) << "Invalid pipe.";
@@ -100,7 +100,7 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.cc
      // If we can't establish the connection with ARC bridge, it could
      // be a problem inside ARC thus setting `should_backup_log` to back up log
      // before container is shutdown.
-@@ -698,9 +734,15 @@ void ArcSessionImpl::OnMojoConnected(
+@@ -697,8 +733,14 @@ void ArcSessionImpl::OnMojoConnected(
    arc_bridge_host_ = std::move(arc_bridge_host);
    mojo_invitation_manager_ = std::move(invitation_manager);
  
@@ -108,17 +108,15 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.cc
 +  const bool is_reconnect = (state_ == State::RECONNECTING_MOJO);
 +  mojo_reconnect_retry_count_ = 0;
    state_ = State::RUNNING_FULL_INSTANCE;
--  MayStartPolicyManager();
 +  if (is_reconnect) {
 +    VLOG(0) << "ARC bridge re-accepted after mid-session disconnect.";
 +  } else {
 +    VLOG(0) << "ARC ready.";
-+    MayStartPolicyManager();
 +  }
  }
  
- void ArcSessionImpl::MayStartPolicyManager() {
-@@ -761,6 +803,10 @@ void ArcSessionImpl::Stop() {
+ void ArcSessionImpl::Stop() {
+@@ -713,6 +755,10 @@ void ArcSessionImpl::Stop() {
  
    stop_requested_ = true;
    arc_bridge_host_.reset();
@@ -129,7 +127,7 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.cc
    switch (state_) {
      case State::WAITING_FOR_NUM_CORES:
        if (scheduler_configuration_manager_) {  // for testing
-@@ -792,10 +838,17 @@ void ArcSessionImpl::Stop() {
+@@ -744,10 +790,17 @@ void ArcSessionImpl::Stop() {
        return;
  
      case State::CONNECTING_MOJO:
@@ -150,7 +148,7 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.cc
        return;
  
      case State::STOPPED:
-@@ -812,6 +865,7 @@ void ArcSessionImpl::StopArcInstance(boo
+@@ -764,6 +817,7 @@ void ArcSessionImpl::StopArcInstance(bool on_shutdown, bool should_backup_log) {
           state_ == State::RUNNING_MINI_INSTANCE ||
           state_ == State::STARTING_FULL_INSTANCE ||
           state_ == State::CONNECTING_MOJO ||
@@ -158,7 +156,7 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.cc
           state_ == State::RUNNING_FULL_INSTANCE);
  
    VLOG(1) << "Requesting session_manager to stop ARC instance"
-@@ -842,9 +896,11 @@ void ArcSessionImpl::ArcInstanceStopped(
+@@ -794,9 +848,11 @@ void ArcSessionImpl::ArcInstanceStopped(bool is_system_shutdown) {
      // disk space.
      reason = ArcStopReason::LOW_DISK_SPACE;
    } else if (state_ == State::STARTING_FULL_INSTANCE ||
@@ -173,7 +171,7 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.cc
      reason = ArcStopReason::GENERIC_BOOT_FAILURE;
    } else {
      // Otherwise, this is caused by CRASH occured inside of the ARC instance.
-@@ -867,12 +923,117 @@ void ArcSessionImpl::OnStopped(ArcStopRe
+@@ -819,12 +875,117 @@ void ArcSessionImpl::OnStopped(ArcStopReason reason) {
    const bool was_running = (state_ == State::RUNNING_FULL_INSTANCE);
    arc_bridge_host_.reset();
    mojo_invitation_manager_.reset();
@@ -291,7 +289,7 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.cc
  void ArcSessionImpl::OnShutdown() {
    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
    stop_requested_ = true;
-@@ -963,6 +1124,7 @@ std::ostream& operator<<(std::ostream& o
+@@ -915,6 +1076,7 @@ std::ostream& operator<<(std::ostream& os, ArcSessionImpl::State state) {
      MAP_STATE(STARTING_FULL_INSTANCE);
      MAP_STATE(CONNECTING_MOJO);
      MAP_STATE(RUNNING_FULL_INSTANCE);
@@ -311,7 +309,7 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.h
  #include "chromeos/ash/experiences/arc/session/arc_client_adapter.h"
  #include "chromeos/ash/experiences/arc/session/arc_session.h"
  #include "chromeos/ash/experiences/arc/session/mojo_invitation_manager.h"
-@@ -41,7 +42,8 @@ constexpr int64_t kMinimumFreeDiskSpaceB
+@@ -37,7 +38,8 @@ constexpr int64_t kMinimumFreeDiskSpaceBytes = 64 << 20;  // 64MB
  
  class ArcSessionImpl : public ArcSession,
                         public ArcClientAdapter::Observer,
@@ -321,7 +319,7 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.h
   public:
    // The possible states of the session. Expected state changes are as follows.
    //
-@@ -131,6 +133,14 @@ class ArcSessionImpl : public ArcSession
+@@ -127,6 +129,14 @@ class ArcSessionImpl : public ArcSession,
      // The instance is fully set up.
      RUNNING_FULL_INSTANCE,
  
@@ -336,7 +334,7 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.h
      // ARC is terminated.
      STOPPED,
    };
-@@ -165,6 +175,12 @@ class ArcSessionImpl : public ArcSession
+@@ -161,6 +171,12 @@ class ArcSessionImpl : public ArcSession,
  
      // Creates and returns a client adapter.
      virtual std::unique_ptr<ArcClientAdapter> CreateClient() = 0;
@@ -349,7 +347,7 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.h
    };
  
    using SystemMemoryInfoCallback =
-@@ -246,6 +262,23 @@ class ArcSessionImpl : public ArcSession
+@@ -238,6 +254,23 @@ class ArcSessionImpl : public ArcSession,
    // ArcClientAdapter::Observer:
    void ArcInstanceStopped(bool is_system_shutdown) override;
  
@@ -373,7 +371,7 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.h
    // Completes the termination procedure. Note that calling this may end up with
    // deleting |this| because the function calls observers' OnSessionStopped().
    void OnStopped(ArcStopReason reason);
-@@ -295,6 +328,26 @@ class ArcSessionImpl : public ArcSession
+@@ -285,6 +318,26 @@ class ArcSessionImpl : public ArcSession,
    // during a UI lifecycle gap. Reset on first successful upgrade.
    int upgrade_arc_retry_count_ = 0;
  
@@ -404,7 +402,7 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl_unittest.cc
 ===================================================================
 --- src.orig/chromeos/ash/experiences/arc/session/arc_session_impl_unittest.cc
 +++ src/chromeos/ash/experiences/arc/session/arc_session_impl_unittest.cc
-@@ -193,6 +193,13 @@ class FakeDelegate : public ArcSessionIm
+@@ -193,6 +193,13 @@ class FakeDelegate : public ArcSessionImpl::Delegate {
      return std::make_unique<FakeArcClientAdapter>();
    }
  

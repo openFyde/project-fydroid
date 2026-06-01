@@ -2,7 +2,7 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.cc
 ===================================================================
 --- src.orig/chromeos/ash/experiences/arc/session/arc_session_impl.cc
 +++ src/chromeos/ash/experiences/arc/session/arc_session_impl.cc
-@@ -592,8 +592,13 @@ void ArcSessionImpl::OnSocketCreated(bas
+@@ -591,8 +591,13 @@ void ArcSessionImpl::OnSocketCreated(base::ScopedFD socket_fd) {
    }
  
    VLOG(2) << "Socket is created. Starting ARC container";
@@ -17,7 +17,7 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.cc
        base::BindOnce(&ArcSessionImpl::OnUpgraded, weak_factory_.GetWeakPtr(),
                       std::move(socket_fd)));
  }
-@@ -603,10 +608,53 @@ void ArcSessionImpl::OnUpgraded(base::Sc
+@@ -602,10 +607,53 @@ void ArcSessionImpl::OnUpgraded(base::ScopedFD socket_fd, bool result) {
    DCHECK_EQ(state_, State::STARTING_FULL_INSTANCE);
  
    if (!result) {
@@ -76,9 +76,9 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.h
 ===================================================================
 --- src.orig/chromeos/ash/experiences/arc/session/arc_session_impl.h
 +++ src/chromeos/ash/experiences/arc/session/arc_session_impl.h
-@@ -289,6 +289,12 @@ class ArcSessionImpl : public ArcSession
- 
-   int start_policy_manager_retry_count_ = 0;
+@@ -279,6 +279,12 @@ class ArcSessionImpl : public ArcSession,
+   // Whether ARC is already signed in (provisioned).
+   bool arc_signed_in_ = false;
  
 +  // fydroid-rt: number of UpgradeArcContainer retries already attempted on
 +  // this ARC session. Bumped by OnUpgraded() when the host arc-manager
