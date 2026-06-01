@@ -1,0 +1,67 @@
+Index: src/chrome/browser/ash/arc/auth/arc_auth_service.cc
+===================================================================
+--- src.orig/chrome/browser/ash/arc/auth/arc_auth_service.cc
++++ src/chrome/browser/ash/arc/auth/arc_auth_service.cc
+@@ -471,7 +471,9 @@ void ArcAuthService::FetchPrimaryAccount
+     bool initial_signin,
+     RequestPrimaryAccountInfoCallback callback) {
+   //---***FYDEOS BEGIN***---
+-  //bypass fetching the real account.
++  //bypass fetching the real account, but report the real managed status so
++  //ARC-side consumers (ArcPolicyService device-owner promotion, etc.) only
++  //treat the account as managed when it actually is.
+   if (profile_ && profile_->IsFydeProfile()) {
+     const user_manager::User* user =
+                      user_manager::UserManager::Get()->GetPrimaryUser();
+@@ -480,6 +482,21 @@ void ArcAuthService::FetchPrimaryAccount
+         CreateAccountInfo(false /* is_enforced */, std::string() /* auth_info */,
+                           user->display_email() /* auth_name */,
+                           mojom::ChromeAccountType::OFFLINE_DEMO_ACCOUNT,
++                          policy_util::IsAccountManaged(profile_)
++                              /* is_managed */));
++    return;
++  }
++  //ARC kiosk (kKioskArcvmApp) on fydroid-rt has no real Google auth backing the
++  //robot account — the upstream ArcRobotAuthCodeFetcher path would fail and
++  //leave the kiosk un-managed. Skip the auth-code fetch and report the kiosk as
++  //a managed robot account so device-owner provisioning runs Android-side.
++  if (user_manager::UserManager::IsInitialized() &&
++      user_manager::UserManager::Get()->IsLoggedInAsKioskArcvmApp()) {
++    std::move(callback).Run(
++        mojom::ArcAuthCodeStatus::SUCCESS,
++        CreateAccountInfo(true /* is_enforced */, std::string() /* auth_info */,
++                          std::string() /* auth_name */,
++                          mojom::ChromeAccountType::ROBOT_ACCOUNT,
+                           true /* is_managed */));
+     return;
+   }
+Index: src/chrome/browser/ash/arc/policy/arc_policy_util.cc
+===================================================================
+--- src.orig/chrome/browser/ash/arc/policy/arc_policy_util.cc
++++ src/chrome/browser/ash/arc/policy/arc_policy_util.cc
+@@ -19,6 +19,7 @@
+ #include "components/policy/policy_constants.h"
+ #include "components/policy/proto/cloud_policy.pb.h"
+ #include "components/prefs/pref_value_map.h"
++#include "components/user_manager/user_manager.h"
+ 
+ namespace arc {
+ namespace policy_util {
+@@ -35,6 +36,17 @@ constexpr char kInstallTypeForceInstalle
+ }  // namespace
+ 
+ bool IsAccountManaged(const Profile* profile) {
++  //---***FYDEOS BEGIN***---
++  // ARC kiosk sessions (kKioskArcvmApp) are managed by definition — they are
++  // device-local accounts configured by device policy. The profile-level policy
++  // connector may not reflect that yet when ARC asks, so force managed=true so
++  // ARC-side consumers (CloudDPC / FydroidPolicyManager device-owner promotion)
++  // take the managed code path.
++  if (user_manager::UserManager::IsInitialized() &&
++      user_manager::UserManager::Get()->IsLoggedInAsKioskArcvmApp()) {
++    return true;
++  }
++  //---***FYDEOS END***---
+   return profile->GetProfilePolicyConnector()->IsManaged();
+ }
+ 

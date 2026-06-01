@@ -1,3 +1,3 @@
-DIST android-container-rvc-applevm-144.0.0.0.tar.gz 331783083 MD5 1431bfa444a0dbfca853f0f6d3fb7b9f
-DIST android-container-rvc-rk3588-144.0.0.0.tar.gz 407821715 MD5 f9d5c9c663170f1c1847128c46cc6e6d
-DIST android-container-rvc-amd64-144.0.0.0.tar.gz 540157643 MD5 c1450fb0d6f951cebb63ac6cf87fe611
+DIST android-container-rvc-applevm-144.0.0.0.tar.gz 331783129 MD5 f5c654e79c5ab8d676c6c4abcfc8a919
+DIST android-container-rvc-rk3588-144.0.0.0.tar.gz 407832524 MD5 bf6245037858b5d3b40cee6be1866d05
+DIST android-container-rvc-amd64-144.0.0.0.tar.gz 540162023 MD5 2fb881c20e30264f522b78923dc8455e
