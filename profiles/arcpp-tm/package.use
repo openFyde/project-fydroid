@@ -1,0 +1,9 @@
+# These packages inherit arc-build-constants.eclass (chromiumos-overlay copy,
+# which only knows android-container-{pi,rvc}) but never branch on the container
+# version themselves. On a tm board they would otherwise fail REQUIRED_USE
+# (arcpp? ^^ ( pi rvc )) because the active flag is android-container-tm.
+# Force android-container-rvc for only these flag-agnostic packages to satisfy
+# REQUIRED_USE with no behavioral change (neither pulls a container DEPEND).
+# This keeps chromiumos-overlay untouched and avoids forking core packages.
+sys-apps/ureadahead android-container-rvc
+chromeos-base/vm_host_tools android-container-rvc

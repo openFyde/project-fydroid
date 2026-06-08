@@ -1,0 +1,13 @@
+USE="${USE} android-container-tm arcpp arc_container_app_killer"
+
+ARC_BASE="/opt/android-t"
+ARC_VERSION_CODENAME="tm"
+# ARC_LLVM_VERSION is only consumed by from-source ARC builds (arc-build.eclass);
+# the T container ships as a prebuilt image (chromeos-base/android-container-tm),
+# so this is unused on the current build path. Kept correct for completeness:
+# arc-build.eclass documents "ARC T uses llvm 14.0.5" for ARC_VERSION_MAJOR=13.
+ARC_LLVM_VERSION="14.0.5"
+ARC_VERSION_MAJOR="13"
+ARC_VERSION_MINOR="0"
+ARC_VERSION_PATCH="0"
+ARC_PLATFORM_SDK_VERSION="33"

@@ -1,1 +1,10 @@
 chromeos-base/arc-setup::chromiumos
+
+# Copied into project-fydroid and extended for the Android 13 (T) ARC++
+# container (android-container-tm). The fydroid copies add the flag to IUSE/
+# DEPEND (constants) and carry all behavior in their .bashrc files. Mask the
+# upstream copies so the fydroid ones win.
+chromeos-base/arc-myfiles::chromiumos
+chromeos-base/arc-removable-media::chromiumos
+chromeos-base/selinux-policy::chromiumos
+chromeos-base/tast-use-flags::chromiumos

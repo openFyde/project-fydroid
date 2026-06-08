@@ -18,7 +18,13 @@ IUSE="
     video_cards_i965
     video_cards_amdgpu
     arc-vulkan-ui
+    android-container-rvc
+    android-container-tm
     "
+
+REQUIRED_USE="
+  || ( android-container-rvc android-container-tm )
+"
 
 S="${WORKDIR}"
 
@@ -30,6 +36,11 @@ DEPEND="${RDEPEND}"
 
 get_source_dir() {
   local source_dir=${FILESDIR}
+  if use android-container-rvc; then
+    source_dir="${source_dir}/rvc"
+  else
+    source_dir="${source_dir}/tm"
+  fi
   if use amd64 ; then
     source_dir="${source_dir}/amd64"
   else

@@ -9,7 +9,10 @@ HOMEPAGE="http://fydeos.com"
 LICENSE="BSD-Google"
 SLOT="0"
 KEYWORDS="amd64 arm64"
-IUSE="fake-camera arc-debug fydroid"
+IUSE="fake-camera arc-debug fydroid android-container-rvc android-container-tm"
+REQUIRED_USE="
+  || ( android-container-rvc android-container-tm )
+"
 
 RDEPEND="
   fydroid? (
@@ -22,7 +25,8 @@ RDEPEND="
     chromeos-base/arc-myfiles
     chromeos-base/arc-file-syncer
     chromeos-base/arc-setup
-    chromeos-base/android-container-rvc
+    android-container-rvc? ( chromeos-base/android-container-rvc )
+    android-container-tm? ( chromeos-base/android-container-tm )
     chromeos-base/arc-base
     chromeos-base/arc-adbd
     chromeos-base/virtual-file-provider

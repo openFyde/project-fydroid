@@ -1,0 +1,193 @@
+fydroid: add cgroup v2 (unified) support to libcontainer for the Android 13 (T) container.
+
+ChromeOS libcontainer is cgroup v1 only. Android 13's libprocessgroup needs a
+cgroup v2 hierarchy. When a cgroup2 hierarchy is mounted at /run/arc/cgroup (by
+mount_arc_root_tm.sh), this creates a delegated v2 cgroup for the container and
+adds the container to it via minijail_add_to_cgroup. minijail joins cgroups
+BEFORE the container unshares its cgroup namespace, so the cgroupns roots at the
+delegated cgroup; config-tm.patch then bind-mounts it into the container at
+/sys/fs/cgroup, which Android adopts.
+
+Permission details (each learned from a board failure):
+- Dirs created AS ROOT (the v2 root /run/arc/cgroup is root-owned; unprivileged
+  mkdir there is EACCES).
+- The intermediate parent stays root-owned but is chmod 0755 so libminijail,
+  running as the mapped container root inside the userns, can realpath the bind
+  source (else: "realpath(...) failed: Permission denied / not a valid bind
+  mount path").
+- The leaf cgroup dir AND every interface file in it are chowned to the
+  container owner. Android chowns the whole v2 root to system when it adopts the
+  hierarchy, so all root files (cgroup.*, *.pressure, ...) must be chownable by
+  the (mapped) container owner — the kernel delegation set (procs/threads/
+  subtree_control) alone is not enough (else: "lchown() failed for
+  /sys/fs/cgroup/io.pressure" -> "Failed to setup cgroup2 cgroup").
+
+Runtime-gated: no-op if /run/arc/cgroup is not mounted (rvc / v1-only boards).
+
+--- libcontainer.orig/cgroup.h
++++ libcontainer/cgroup.h
+@@ -61,6 +61,16 @@
+     return cgroup_tasks_paths_[t];
+   }
+ 
++  // fydroid: cgroup v2 (unified) support. A delegated v2 cgroup is created for
++  // the container when a cgroup2 hierarchy is mounted (see cgroup.cc). The
++  // container is added to it before it unshares its cgroup namespace, so its
++  // cgroupns roots at this delegated cgroup and Android 13 can mount/manage
++  // cgroup2 itself.
++  bool has_unified_procs_path() const { return !unified_procs_path_.empty(); }
++  const base::FilePath& unified_procs_path() const {
++    return unified_procs_path_;
++  }
++
+   // TODO(lhchavez): Move to private when we use gtest.
+   using CgroupFactory = decltype(&Cgroup::Create);
+   static void SetCgroupFactoryForTesting(CgroupFactory factory);
+@@ -74,6 +84,10 @@
+   std::string name_;
+   base::FilePath cgroup_paths_[Type::NUM_TYPES];
+   base::FilePath cgroup_tasks_paths_[Type::NUM_TYPES];
++
++  // cgroup v2 (unified) delegated cgroup for the container, if created.
++  base::FilePath unified_cgroup_path_;
++  base::FilePath unified_procs_path_;
+ };
+ 
+ }  // namespace libcontainer
+--- libcontainer.orig/cgroup.cc
++++ libcontainer/cgroup.cc
+@@ -15,6 +15,7 @@
+ #include <unistd.h>
+ #include <utility>
+ 
++#include <base/files/file_enumerator.h>
+ #include <base/files/file_util.h>
+ #include <base/files/scoped_file.h>
+ #include <base/functional/bind.h>
+@@ -33,6 +34,11 @@
+ constexpr const char* kCgroupNames[Cgroup::Type::NUM_TYPES] = {
+     "cpu", "cpuacct", "cpuset", "devices", "freezer", "memory"};
+ 
++// fydroid: mount point of the cgroup v2 (unified) hierarchy. Mounted by
++// mount_arc_root_tm.sh before the container starts (coexists with the host's
++// cgroup v1). Absent on rvc/v1-only boards, where unified setup is skipped.
++constexpr const char kUnifiedCgroupRoot[] = "/run/arc/cgroup";
++
+ base::ScopedFD OpenCgroupFile(const base::FilePath& cgroup_path,
+                               std::string_view name,
+                               bool write) {
+@@ -184,6 +190,73 @@
+   return access(path.value().c_str(), F_OK) == 0;
+ }
+ 
++// fydroid: create the container's cgroup v2 (unified) cgroup under
++// kUnifiedCgroupRoot and delegate it to |cgroup_owner|. Returns the path to its
++// cgroup.procs (and sets |*cgroup_path_out| to the cgroup dir), or an empty path
++// if no v2 hierarchy is mounted (rvc / v1-only boards just skip it).
++//
++// The dirs are created AS ROOT (the v2 root is root-owned, so we cannot mkdir
++// there as the unprivileged container owner). The intermediate parent stays
++// root-owned but is made traversable (0755) so libminijail, running as the
++// mapped container root inside the user namespace, can realpath the bind source
++// when this cgroup is bind-mounted into the container at /sys/fs/cgroup. The
++// leaf cgroup dir AND all its interface files are chowned to |cgroup_owner|:
++// Android's libprocessgroup chowns the whole v2 root to system when it adopts
++// the hierarchy, so every root file (cgroup.*, *.pressure, ...) must be
++// chownable by the (mapped) container owner — the kernel delegation set alone
++// (procs/threads/subtree_control) is not enough.
++base::FilePath CreateUnifiedCgroup(std::string_view name,
++                                   const base::FilePath& cgroup_parent,
++                                   uid_t cgroup_owner,
++                                   gid_t cgroup_group,
++                                   base::FilePath* cgroup_path_out) {
++  base::FilePath unified_root(kUnifiedCgroupRoot);
++  // Only proceed if a cgroup2 hierarchy is actually mounted here.
++  if (!base::PathExists(unified_root.Append("cgroup.controllers"))) {
++    return base::FilePath();
++  }
++
++  base::FilePath parent_path =
++      cgroup_parent.empty() ? unified_root : unified_root.Append(cgroup_parent);
++  if (parent_path != unified_root) {
++    if (!base::CreateDirectory(parent_path)) {
++      PLOG(ERROR) << "Failed to create unified parent cgroup "
++                  << parent_path.value();
++      return base::FilePath();
++    }
++    // Make the intermediate parent traversable by the unprivileged container so
++    // libminijail can realpath the bind source from inside the user namespace.
++    if (chmod(parent_path.value().c_str(), 0755) != 0) {
++      PLOG(WARNING) << "Failed to chmod unified parent cgroup "
++                    << parent_path.value();
++    }
++  }
++
++  base::FilePath cgroup_path = parent_path.Append(name);
++  if (!base::CreateDirectory(cgroup_path)) {
++    PLOG(ERROR) << "Failed to create unified cgroup " << cgroup_path.value();
++    return base::FilePath();
++  }
++
++  // Delegate the leaf cgroup to the container owner: chown the dir plus every
++  // interface file in it, so the container can manage the subtree and Android
++  // can re-own the files (it chowns them to system:system).
++  if (chown(cgroup_path.value().c_str(), cgroup_owner, cgroup_group) != 0) {
++    PLOG(ERROR) << "Failed to chown unified cgroup " << cgroup_path.value();
++    return base::FilePath();
++  }
++  base::FileEnumerator files(cgroup_path, /*recursive=*/false,
++                             base::FileEnumerator::FILES);
++  for (base::FilePath f = files.Next(); !f.empty(); f = files.Next()) {
++    if (chown(f.value().c_str(), cgroup_owner, cgroup_group) != 0) {
++      PLOG(WARNING) << "Failed to chown " << f.value();
++    }
++  }
++
++  *cgroup_path_out = cgroup_path;
++  return cgroup_path.Append("cgroup.procs");
++}
++
+ }  // namespace
+ 
+ bool Cgroup::Freeze() {
+@@ -314,6 +387,9 @@
+     }
+   }
+ 
++  cg->unified_procs_path_ = CreateUnifiedCgroup(
++      name, cgroup_parent, cgroup_owner, cgroup_group, &cg->unified_cgroup_path_);
++
+   cg->name_ = std::string(name);
+ 
+   return cg;
+@@ -328,6 +404,9 @@
+     }
+     rmdir(cgroup_paths_[i].value().c_str());
+   }
++  if (!unified_cgroup_path_.empty()) {
++    rmdir(unified_cgroup_path_.value().c_str());
++  }
+ }
+ 
+ }  // namespace libcontainer
+--- libcontainer.orig/libcontainer.cc
++++ libcontainer/libcontainer.cc
+@@ -1512,6 +1512,18 @@
+     }
+   }
+ 
++  // fydroid: also join the container's cgroup v2 (unified) cgroup, if one was
++  // created. minijail joins all cgroups before the container unshares its cgroup
++  // namespace, so this roots the container's cgroupns at the delegated v2 cgroup
++  // and lets Android 13 mount and manage cgroup2 itself.
++  if (c->cgroup->has_unified_procs_path()) {
++    if (minijail_add_to_cgroup(
++            c->jail.get(),
++            c->cgroup->unified_procs_path().value().c_str()) != 0) {
++      return -1;
++    }
++  }
++
+   if (!config->alt_syscall_table.empty()) {
+     minijail_use_alt_syscall(c->jail.get(), config->alt_syscall_table.c_str());
+   }

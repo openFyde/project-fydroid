@@ -1,0 +1,35 @@
+fydroid: stage the AOSP 13 DLKM partition build.props to /run/arc/host_generated.
+
+ExpandPropertyFiles() expands a hardcoded list of host prop files from
+/usr/share/arc/properties/ (deployed by arc-user-env) into
+/run/arc/host_generated/, where the container's config.json bind-mounts them
+over the in-image build.props. AOSP 13 adds three DLKM (dynamic loadable kernel
+module) partitions -- system_dlkm, vendor_dlkm, odm_dlkm -- each with its own
+/etc/build.prop carrying ro.<part>.build.fingerprint. Without staging them here,
+the host-normalized copies (brand google, synced fingerprint) are never produced
+and config.json's new DLKM bind mounts would have no source.
+
+They are marked optional (second tuple field = true) so older AOSP versions that
+don't emit these partitions (e.g. AOSP 11 / rvc) simply skip them. The keys are
+partition-prefixed and collide with nothing, so list position is not significant.
+
+Index: setup/arc_property_util.cc
+===================================================================
+--- setup.orig/arc_property_util.cc
++++ setup/arc_property_util.cc
+@@ -747,8 +747,15 @@
+                                                   ExtraProps::kNone},
+         {"build.prop", false, ExtraProps::kNone},
+         {"system_ext_build.prop", true, ExtraProps::kNone},
++        // fydroid: AOSP 13 DLKM partitions. Optional -- absent on AOSP 11 (rvc),
++        // so silently skipped when the host prop file is not deployed. The
++        // partition-prefixed keys (ro.*_dlkm.*) collide with nothing, so list
++        // position does not affect property precedence.
++        {"system_dlkm_build.prop", true, ExtraProps::kNone},
+         {"vendor_build.prop", false, soc_props_type},
++        {"vendor_dlkm_build.prop", true, ExtraProps::kNone},
+         {"odm_build.prop", true, ExtraProps::kNone},
++        {"odm_dlkm_build.prop", true, ExtraProps::kNone},
+         {"product_build.prop", true,
+          hw_oemcrypto_support ? ExtraProps::kCdm : ExtraProps::kNone}}) {
+     const char* file = std::get<0>(tuple);

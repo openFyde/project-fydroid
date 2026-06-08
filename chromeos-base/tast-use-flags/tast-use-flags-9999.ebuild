@@ -1,0 +1,208 @@
+# Copyright 2018 The ChromiumOS Authors
+# Distributed under the terms of the GNU General Public License v2
+
+EAPI="7"
+
+# This ebuild only cares about its own FILESDIR and ebuild file, so it tracks
+# the canonical empty project.
+CROS_WORKON_PROJECT="chromiumos/infra/build/empty-project"
+CROS_WORKON_LOCALNAME="platform/empty-project"
+CROS_WORKON_OUTOFTREE_BUILD=1
+
+inherit cros-workon
+
+DESCRIPTION="Text file listing USE flags for Tast test dependencies"
+
+LICENSE="BSD-Google"
+# Nothing depends on this package for build info.  All the files are used at
+# runtime only by design.
+SLOT="0/0"
+KEYWORDS="~*"
+
+# NB: Flags listed here are off by default unless prefixed with a '+'.
+IUSE="
+	amd64
+	amd_cpu
+	android-container-pi
+	android-container-rvc
+	android-container-tm
+	android-vm-master
+	android-vm-pi
+	android-vm-tm
+	android-vm-vic
+	arc
+	arc-64bit-only
+	arc-camera3
+	arc-launched-32bit-abi
+	arcpp
+	arcvm
+	arcvm_data_migration
+	arcvm_gki
+	arcvm_virtio_blk_data
+	arm
+	arm64
+	asan
+	betty
+	biod
+	borealis_host
+	borealis_nvidia
+	camera_feature_auto_framing
+	camera_feature_effects
+	camera_feature_hdrnet
+	camera_feature_portrait_mode
+	camera_feature_super_res
+	cdm_factory_daemon
+	cert_provision
+	cheets_user
+	cheets_user_64
+	cheets_userdebug
+	cheets_userdebug_64
+	chrome_dcheck
+	chrome_internal
+	chrome_media
+	chromeless_tests
+	chromeless_tty
+	chromeos_kernelci_builder
+	clvk
+	containers
+	cr50_onboard
+	downloads_bind_mount
+	+cras
+	crosvm-gpu
+	cups
+	debug
+	diagnostics
+	direncription_allow_v2
+	disable_cros_video_decoder
+	dlc
+	dptf
+	+drivefs
+	drm_atomic
+	elm
+	elm-kernelnext
+	extended_auto_updates
+	faceauth
+	fbpreprocessord
+	fizz
+	flex_id
+	flex_internal
+	force_breakpad
+	fwupd
+	grunt
+	hammerd
+	hana
+	hana-kernelnext
+	houdini
+	houdini64
+	hps
+	iioservice
+	inference_accuracy_eval
+	intel_openvino_delegate
+	intel_psr
+	internal
+	iwlwifi_rescan
+	kcov
+	kdump
+	kernel-5_4
+	kernel-5_10
+	kernel-5_15
+	kernel-6_1
+	kernel-6_6
+	kernel-6_12
+	kernel-upstream
+	kukui
+	kvm_host
+	local-lldb
+	lockdebug
+	lvm_stateful_partition
+	lxc
+	+mbo
+	minios
+	ml_benchmark_drivers
+	ml_service
+	moblab
+	mocktpm
+	modemfwd
+	msan
+	mtk_neuron_delegate
+	ndk_translation
+	ndk_translation64
+	nnapi
+	no_factory_flow
+	nvme
+	nyan_kitty
+	ocr
+	octopus
+	ondevice_document_scanner
+	ondevice_document_scanner_dlc
+	ondevice_grammar
+	ondevice_handwriting
+	ondevice_image_content_annotation
+	ondevice_speech
+	ondevice_text_suggestions
+	pinweaver_csme
+	pita
+	postscript
+	printscanmgr
+	racc
+	reven_oobe_config
+	rialto
+	rk3399
+	sata
+	selinux
+	selinux_experimental
+	+shipping_kernel
+	skate
+	smartdim
+	snow
+	spring
+	+storage_wearout_detect
+	tablet_form_factor
+	ti50_onboard
+	tpm
+	tpm2
+	tpm2_simulator
+	tpm_dynamic
+	transparent_hugepage
+	ubsan
+	unibuild
+	usbguard
+	v4l2_codec
+	vaapi
+	veyron_mickey
+	veyron_rialto
+	video_cards_amdgpu
+	video_cards_iHD
+	video_cards_intel
+	video_cards_mediatek
+	video_cards_msm
+	virtio_gpu
+	vkms
+	vulkan
+	watchdog
+	wifi_hostap_test
+	wilco
+	+wpa3_sae
+	zork
+"
+
+src_install() {
+	# Install a file containing a list of currently-set USE flags.
+	local path="${WORKDIR}/tast_use_flags.txt"
+	cat <<EOF >"${path}"
+# This file is used by the Tast integration testing system to
+# determine which software features are present in the system image.
+# Don't use it for anything else. Your code will break.
+EOF
+
+	# If you need to inspect a new flag, add it to $IUSE at the top of the file.
+	# shellcheck disable=SC2206
+	local flags=( ${IUSE} )
+	local flag
+	for flag in "${flags[@]/#[-+]}" ; do
+		usev "${flag}"
+	done | sort -u >>"${path}"
+
+	insinto /etc
+	doins "${path}"
+}

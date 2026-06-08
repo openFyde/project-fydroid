@@ -1,0 +1,91 @@
+# fydroid: ARC++ container OCI config fixups for the Android 13 (T) container.
+# Applied by arc-base.bashrc when ARC_VERSION_CODENAME == tm, before config.patch.
+#
+# 1. cgroup v2: bind the container's libcontainer-delegated v2 cgroup
+#    (/run/arc/cgroup/session_manager_containers/android, created+chowned to the
+#    container root uid by libcontainer's cgroup v2 patch — this is also the
+#    container's cgroup-namespace root) into the container at /sys/fs/cgroup, rw.
+#    Android 13 cannot mount cgroup2 itself from inside the user namespace
+#    (mount over the host /sys submount is EPERM), so we pre-provide it. Because
+#    this cgroup IS the cgroupns root and is owned by the (mapped) container root
+#    uid, Android's adopt-on-EBUSY chown/mkdir of the per-uid cgroups succeed.
+#    NOTE: the source path is the deterministic ARC container cgroup
+#    (cgroupsPath /session_manager_containers + name "android").
+#
+# 2. *.prop bind destinations: AOSP 12+ moved product/system_ext build.prop into
+#    <partition>/etc/ (the old paths are symlinks in the T image, ELOOP on bind),
+#    so retarget to the real files; plus bind the AOSP 13 DLKM partition props
+#    (system_dlkm/vendor_dlkm/odm_dlkm), which don't exist on R.
+#
+# Only rewrites strings and appends array elements; config.patch's regions are
+# left untouched.
+--- a/arc/container/bundle/rvc/config.json
++++ b/arc/container/bundle/rvc/config.json
+@@ -410,6 +410,18 @@
+       ]
+     },
+     {
++      "destination": "/sys/fs/cgroup",
++      "type": "bind",
++      "source": "/run/arc/cgroup/session_manager_containers/android",
++      "options": [
++        "bind",
++        "rw",
++        "nosuid",
++        "nodev",
++        "noexec"
++      ]
++    },
++    {
+       "destination": "/sys/kernel/debug",
+       "type": "tmpfs",
+       "source": "tmpfs",
+@@ -587,7 +599,7 @@
+       ]
+     },
+     {
+-      "destination": "/system/product/build.prop",
++      "destination": "/system/product/etc/build.prop",
+       "type": "bind",
+       "source": "/run/arc/host_generated/product_build.prop",
+       "options": [
+@@ -595,7 +607,7 @@
+       ]
+     },
+     {
+-      "destination": "/system/system_ext/build.prop",
++      "destination": "/system/system_ext/etc/build.prop",
+       "type": "bind",
+       "source": "/run/arc/host_generated/system_ext_build.prop",
+       "options": [
+@@ -617,6 +629,30 @@
+       "options": [
+         "bind"
+       ]
++    },
++    {
++      "destination": "/vendor/vendor_dlkm/etc/build.prop",
++      "type": "bind",
++      "source": "/run/arc/host_generated/vendor_dlkm_build.prop",
++      "options": [
++        "bind"
++      ]
++    },
++    {
++      "destination": "/vendor/odm_dlkm/etc/build.prop",
++      "type": "bind",
++      "source": "/run/arc/host_generated/odm_dlkm_build.prop",
++      "options": [
++        "bind"
++      ]
++    },
++    {
++      "destination": "/system/system_dlkm/etc/build.prop",
++      "type": "bind",
++      "source": "/run/arc/host_generated/system_dlkm_build.prop",
++      "options": [
++        "bind"
++      ]
+     },
+     {
+       "destination": "/mnt",
