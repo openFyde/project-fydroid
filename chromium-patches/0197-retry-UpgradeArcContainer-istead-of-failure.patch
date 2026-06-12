@@ -2,7 +2,15 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.cc
 ===================================================================
 --- src.orig/chromeos/ash/experiences/arc/session/arc_session_impl.cc
 +++ src/chromeos/ash/experiences/arc/session/arc_session_impl.cc
-@@ -591,8 +591,13 @@ void ArcSessionImpl::OnSocketCreated(base::ScopedFD socket_fd) {
+@@ -25,6 +25,7 @@
+ #include "base/process/process_metrics.h"
+ #include "base/system/sys_info.h"
+ #include "base/task/task_traits.h"
++#include "base/task/single_thread_task_runner.h"
+ #include "base/task/thread_pool.h"
+ #include "base/threading/thread_restrictions.h"
+ #include "chromeos/ash/components/cryptohome/cryptohome_parameters.h"
+@@ -591,8 +592,13 @@ void ArcSessionImpl::OnSocketCreated(base::ScopedFD socket_fd) {
    }
  
    VLOG(2) << "Socket is created. Starting ARC container";
@@ -17,7 +25,7 @@ Index: src/chromeos/ash/experiences/arc/session/arc_session_impl.cc
        base::BindOnce(&ArcSessionImpl::OnUpgraded, weak_factory_.GetWeakPtr(),
                       std::move(socket_fd)));
  }
-@@ -602,10 +607,53 @@ void ArcSessionImpl::OnUpgraded(base::ScopedFD socket_fd, bool result) {
+@@ -602,10 +608,53 @@ void ArcSessionImpl::OnUpgraded(base::ScopedFD socket_fd, bool result) {
    DCHECK_EQ(state_, State::STARTING_FULL_INSTANCE);
  
    if (!result) {

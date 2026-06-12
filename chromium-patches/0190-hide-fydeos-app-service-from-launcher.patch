@@ -2,18 +2,17 @@ Index: src/chrome/browser/ash/app_list/arc/arc_app_utils.cc
 ===================================================================
 --- src.orig/chrome/browser/ash/app_list/arc/arc_app_utils.cc
 +++ src/chrome/browser/ash/app_list/arc/arc_app_utils.cc
-@@ -86,6 +86,10 @@ namespace {
- // TODO(djacobo): Evaluate to build these strings by using
- // ArcIntentHelperBridge::AppendStringToIntentHelperPackageName.
- // Intent helper strings.
+@@ -105,6 +105,9 @@
+ // ---***FYDEOS BEGIN***---
+ const char kFydeOSWMPFAppId[] = "nglolffhmcmoldfapiinhaiagibhpkoe";
+ const char kFydeOSWMPFHelperAppId[] = "nnchigminpdegkbaepjbncddkacfhlpm";
 +constexpr char kARCGMSStubAppId[] = "kbmapcbnnbpmogcbggemdcpbcianlcci"; //checkin service
 +constexpr char kFydeOSAppServiceAppId[] = "ejlppopfnkidffnpmeabjippjdmeafob";
 +constexpr char kFydeOSPolicyManagerAppId[] = "hloijnhcgnjjfogkoompaffkhkikgolm";
-+
- constexpr char kIntentHelperClassName[] =
-     "org.chromium.arc.intent_helper.SettingsReceiver";
- constexpr char kSetInTouchModeIntent[] =
-@@ -104,7 +108,8 @@ constexpr char const* kAppIdsHiddenInLau
+ // ---***FYDEOS END***---
+ 
+ constexpr char const* kAppIdsHiddenInLauncher[] = {
+@@ -112,7 +115,8 @@
      kFydeOSWMPFAppId, kFydeOSWMPFHelperAppId,
      // ---***FYDEOS END***---
      kAndroidClockAppId,    kSettingsAppId,  kAndroidFilesAppId,
