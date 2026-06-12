@@ -8,7 +8,7 @@ CROS_WORKON_LOCALNAME="platform2"
 CROS_WORKON_PROJECT="chromiumos/platform2"
 CROS_WORKON_OUTOFTREE_BUILD=1
 # TODO(b/187784160): Avoid directly including headers from other packages.
-CROS_WORKON_SUBTREE="common-mk arc/setup chromeos-config libsegmentation metrics net-base .gn"
+CROS_WORKON_SUBTREE="common-mk arc/setup chromeos-config libsegmentation metrics .gn"
 
 PLATFORM_NATIVE_TEST="yes"
 PLATFORM_SUBDIR="arc/setup"
@@ -29,12 +29,13 @@ IUSE="
 	arc_hw_oemcrypto
 	arcpp
 	arcvm
+	arcvm_dlc
 	fuzzer
 	houdini
 	houdini64
 	lvm_stateful_partition
 	ndk_translation
-  arc_low_profile
+	arc_low_profile
 	test"
 
 REQUIRED_USE="|| ( arcpp arcvm )"
