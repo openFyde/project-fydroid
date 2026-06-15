@@ -1,0 +1,44 @@
+From 64c11b12fc20cc81c9977165ac182911501dd99b Mon Sep 17 00:00:00 2001
+From: Wei <wei@fydeos.io>
+Date: Mon, 15 Jun 2026 16:44:15 +0800
+Subject: [PATCH] Don't gate ARCVM kiosk launch on Beam ChromeOS service
+
+M150 (upstream e5e0b195574a, "Launch ARCVM kiosk app after Beam ChromeOS
+services are ready") added a beam_services_ready_ precondition to
+KioskArcvmAppService::PreconditionsChanged(). It only flips true once the
+Beam/Starline vendor D-Bus service com.google.starline.ZrVendorosService
+appears (ZrVendorOsClient::WaitForServiceToBeAvailable). That service only
+exists on Google Beam hardware, so on FydeOS the ARCVM kiosk app installs
+and is policy-compliant but never auto-launches: kiosk_launch_controller
+logs "Starting app launch" then stalls, the device stays on
+org.chromium.arc.home/.HomeActivity, and a manual `am start` is the only
+way to bring up the app.
+
+Default beam_services_ready_ to true since FydeOS ships no Beam hardware,
+so the gate no longer blocks launch. The app-ready and policy-compliance
+preconditions are unchanged.
+
+Verified on FydeOS r150 (amd64): the ARCVM kiosk app (com.appspace.app)
+now auto-launches; kiosk_launch_controller logs "Kiosk app is ready to
+launch." and the app is the resumed activity.
+---
+ .../browser/ash/app_mode/arcvm_app/kiosk_arcvm_app_service.h   | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/browser/ash/app_mode/arcvm_app/kiosk_arcvm_app_service.h b/chrome/browser/ash/app_mode/arcvm_app/kiosk_arcvm_app_service.h
+index b7db10760e4a5..086b86c39be92 100644
+--- a/chrome/browser/ash/app_mode/arcvm_app/kiosk_arcvm_app_service.h
++++ b/chrome/browser/ash/app_mode/arcvm_app/kiosk_arcvm_app_service.h
+@@ -125,7 +125,8 @@ class KioskArcvmAppService : public KeyedService,
+   bool compliance_report_received_ = false;
+   // Keeps track whether the app is already launched
+   std::unique_ptr<KioskArcvmAppLauncher> app_launcher_;
+-  bool beam_services_ready_ = false;
++  // FydeOS has no Beam hardware; default true so kiosk launch isn't gated on it.
++  bool beam_services_ready_ = true;
+   // Must be the last member of the class to safely cancel callbacks if
+   // destroyed.
+   base::WeakPtrFactory<KioskArcvmAppService> weak_ptr_factory_{this};
+-- 
+2.43.0
+
