@@ -13,6 +13,7 @@ KEYWORDS="amd64 arm64"
 
 IUSE="
     video_cards_rockchip
+    video_cards_v3d
     video_cards_vmware
     video_cards_iris
     video_cards_i965
@@ -101,6 +102,41 @@ configure_video_card() {
     "${prop}" || die "failed to set video card props in ${prop}"
 }
 
+# Set a property in build.prop robustly: replace an existing line if present,
+# otherwise append. The arm64 build.prop may or may not already carry the line
+# depending on the Android image revision it was generated from.
+set_build_prop() {
+  local prop="$1" key="$2" val="$3"
+  if grep -q "^${key}=" "${prop}"; then
+    sed -i "s|^${key}=.*|${key}=${val}|" "${prop}" || die "failed to set ${key} in ${prop}"
+  else
+    echo "${key}=${val}" >> "${prop}" || die "failed to append ${key} to ${prop}"
+  fi
+}
+
+# Pin the Android Vulkan HAL for arm64. The arm64 fydroid image bundles two ARM
+# Vulkan ICDs (vulkan.panfrost.so + vulkan.broadcom.so) and selects one at
+# runtime via ro.hardware.vulkan; the Android default is panfrost. GL gallium
+# auto-selects by render node, so only Vulkan needs pinning here.
+#   default / video_cards_rockchip  -> panfrost  (Mali: RK3588, Realtek RTD1501S)
+#   video_cards_v3d                 -> broadcom  (Raspberry Pi V3DV)
+#   video_cards_vmware              -> <empty>   (svga: GL only, no HW Vulkan)
+configure_vulkan_arm64() {
+  local prop="$1"
+  local vulkan_hal
+
+  if use video_cards_vmware; then
+    vulkan_hal=""
+  elif use video_cards_v3d; then
+    vulkan_hal="broadcom"
+  else
+    vulkan_hal="panfrost"
+  fi
+
+  einfo "arc-user-env: arm64 vulkan -> ${vulkan_hal:-<none>}"
+  set_build_prop "${prop}" "ro.hardware.vulkan" "${vulkan_hal}"
+}
+
 src_install() {
     local source_dir=$(get_source_dir)
     local arc_dir=arc
@@ -110,10 +146,12 @@ src_install() {
     [ -d ${source_dir}/usr/share ] && doins -r ${source_dir}/usr/share/*
 
     # The amd64 image ships drivers for all three cards; pin build.prop to
-    # the one selected via VIDEO_CARDS. Other boards have a fixed GPU and
-    # ship a board-specific build.prop as-is.
+    # the one selected via VIDEO_CARDS. The arm64 image bundles both ARM Vulkan
+    # ICDs (panfrost + broadcom), so pin ro.hardware.vulkan per board there too.
     if use amd64; then
         configure_video_card "${ED}/usr/share/arc/properties/build.prop"
+    elif use arm64; then
+        configure_vulkan_arm64 "${ED}/usr/share/arc/properties/build.prop"
     fi
 }
 
