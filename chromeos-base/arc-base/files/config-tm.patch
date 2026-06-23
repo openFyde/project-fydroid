@@ -12,19 +12,92 @@
 #    NOTE: the source path is the deterministic ARC container cgroup
 #    (cgroupsPath /session_manager_containers + name "android").
 #
-# 2. *.prop bind destinations: AOSP 12+ moved product/system_ext build.prop into
+# 2. eBPF: mount a fresh bpffs at /sys/fs/bpf. Android 13's netd hard-requires
+#    its networking eBPF programs to be loaded/pinned under /sys/fs/bpf/netd_shared/
+#    at boot (it aborts in a status-1 loop otherwise, killing zygote), so the T
+#    container now runs a real bpfloader. That loader must mkdir/chown/pin under
+#    /sys/fs/bpf. Without this entry /sys/fs/bpf is only the kernel's always-empty,
+#    read-only sysfs mount-point dir (owned by init_user_ns root -> shows as
+#    overflowuid, dr-xr-xr-x), so the loader's mkdir hits EROFS and exits 6.
+#    This is a NEW (non-bind) mount, so run_oci performs it in the container's
+#    user+mount namespace (minijail mount_in_ns): the bpffs superblock is then
+#    owned by the (mapped) container root and is writable. Requires a kernel where
+#    bpffs is FS_USERNS_MOUNT (true on the v6.12 fydroid kernel; was NOT on v6.1)
+#    so the container userns root may mount it. Options rw,nosuid,nodev,noexec.
+#    R/rvc tolerated missing BPF and had no loader, so this is T-only.
+#
+# 3. *.prop bind destinations: AOSP 12+ moved product/system_ext build.prop into
 #    <partition>/etc/ (the old paths are symlinks in the T image, ELOOP on bind),
 #    so retarget to the real files; plus bind the AOSP 13 DLKM partition props
 #    (system_dlkm/vendor_dlkm/odm_dlkm), which don't exist on R.
+#
+# 4. CAP_WAKE_ALARM: add to all five capability sets (effective/bounding/
+#    inheritable/permitted/ambient), mirroring CAP_BLOCK_SUSPEND. Without it
+#    timerfd_create(CLOCK_BOOTTIME_ALARM/CLOCK_REALTIME_ALARM) returns EPERM, the
+#    native AlarmManagerService init fails (mNativeData=0), and it falls back to
+#    its ALARM_EVENT software-simulation path, which NPEs on the first listener
+#    alarm (no null-check on operation) and crash-loops system_server ~60s into
+#    boot. Stock ARC grants this cap; it also restores the health HAL wakealarm.
 #
 # Only rewrites strings and appends array elements; config.patch's regions are
 # left untouched.
 --- a/arc/container/bundle/rvc/config.json
 +++ b/arc/container/bundle/rvc/config.json
-@@ -410,6 +410,18 @@
+@@ -64,7 +64,8 @@
+         "CAP_SYS_TTY_CONFIG",
+         "CAP_MKNOD",
+         "CAP_AUDIT_WRITE",
+-        "CAP_AUDIT_CONTROL"
++        "CAP_AUDIT_CONTROL",
++        "CAP_WAKE_ALARM"
+       ],
+       "bounding": [
+         "CAP_BLOCK_SUSPEND",
+@@ -92,7 +93,8 @@
+         "CAP_SYS_TTY_CONFIG",
+         "CAP_MKNOD",
+         "CAP_AUDIT_WRITE",
+-        "CAP_AUDIT_CONTROL"
++        "CAP_AUDIT_CONTROL",
++        "CAP_WAKE_ALARM"
+       ],
+       "inheritable": [
+         "CAP_BLOCK_SUSPEND",
+@@ -120,7 +122,8 @@
+         "CAP_SYS_TTY_CONFIG",
+         "CAP_MKNOD",
+         "CAP_AUDIT_WRITE",
+-        "CAP_AUDIT_CONTROL"
++        "CAP_AUDIT_CONTROL",
++        "CAP_WAKE_ALARM"
+       ],
+       "permitted": [
+         "CAP_BLOCK_SUSPEND",
+@@ -148,7 +151,8 @@
+         "CAP_SYS_TTY_CONFIG",
+         "CAP_MKNOD",
+         "CAP_AUDIT_WRITE",
+-        "CAP_AUDIT_CONTROL"
++        "CAP_AUDIT_CONTROL",
++        "CAP_WAKE_ALARM"
+       ],
+       "ambient": [
+         "CAP_BLOCK_SUSPEND",
+@@ -176,7 +180,8 @@
+         "CAP_SYS_TTY_CONFIG",
+         "CAP_MKNOD",
+         "CAP_AUDIT_WRITE",
+-        "CAP_AUDIT_CONTROL"
++        "CAP_AUDIT_CONTROL",
++        "CAP_WAKE_ALARM"
+       ]
+     }
+   },
+@@ -410,6 +415,29 @@
+         "bind"
        ]
      },
-     {
++    {
 +      "destination": "/sys/fs/cgroup",
 +      "type": "bind",
 +      "source": "/run/arc/cgroup/session_manager_containers/android",
@@ -37,10 +110,20 @@
 +      ]
 +    },
 +    {
++      "destination": "/sys/fs/bpf",
++      "type": "bpf",
++      "source": "bpf",
++      "options": [
++        "rw",
++        "nosuid",
++        "nodev",
++        "noexec"
++      ]
++    },
+     {
        "destination": "/sys/kernel/debug",
        "type": "tmpfs",
-       "source": "tmpfs",
-@@ -587,7 +599,7 @@
+@@ -588,7 +616,7 @@
        ]
      },
      {
@@ -49,7 +132,7 @@
        "type": "bind",
        "source": "/run/arc/host_generated/product_build.prop",
        "options": [
-@@ -595,7 +607,7 @@
+@@ -596,7 +624,7 @@
        ]
      },
      {
@@ -58,11 +141,10 @@
        "type": "bind",
        "source": "/run/arc/host_generated/system_ext_build.prop",
        "options": [
-@@ -617,6 +629,30 @@
-       "options": [
+@@ -619,6 +647,30 @@
          "bind"
        ]
-+    },
+     },
 +    {
 +      "destination": "/vendor/vendor_dlkm/etc/build.prop",
 +      "type": "bind",
@@ -86,6 +168,7 @@
 +      "options": [
 +        "bind"
 +      ]
-     },
++    },
      {
        "destination": "/mnt",
+       "type": "tmpfs",
