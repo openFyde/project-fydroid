@@ -5,8 +5,14 @@ USE="${USE} arc_remove_gms arc_fydeos_service arc_preinstall_apk policy_manager"
 
 CHROME_DEV_FLAGS="${CHROME_DEV_FLAGS} disable-arc-opt-in-verification enable-hardware-overlays=single-fullscreen"
 
+# Start the fydroid Android container by default for every user, with no Play
+# Store and no opt-in/ToS prompt (fydroid ships F-Droid, not GMS). This makes
+# ShouldArcAlwaysStart() true so ArcPlayStoreEnabledPreferenceHandler always
+# calls RequestEnable(), regardless of the arc.enabled pref. Must keep the `--`
+# prefix or chromium_command_builder passes it as a positional arg (inert).
+CHROME_DEV_FLAGS="${CHROME_DEV_FLAGS} --arc-start-mode=always-start-with-no-play-store"
+
 # remove chrome dev flags imported from archero, `project-archero/profiles/base/make.defaults` `CHROME_DEV_FLAGS`
-CHROME_REMOVE_FLAGS="${CHROME_REMOVE_FLAGS} --arc-start-mode=always-start-with-no-play-store"
 CHROME_REMOVE_FLAGS="${CHROME_REMOVE_FLAGS} --arc-availability=officially-supported"
 CHROME_REMOVE_FLAGS="${CHROME_REMOVE_FLAGS} --disable-features=ArcAndGuestOsFileTasksUseAppService,ArcFileTasksUseAppService"
 
