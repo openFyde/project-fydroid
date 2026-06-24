@@ -1,0 +1,26 @@
+pre-start script
+  logger -t "${UPSTART_JOB}" "Pre-start arc-adbd"
+
+  # Since R108, the usb device named AMD-FYDEOS occurs in file manager.
+  # Here we call exit 1 manually. If you want adbd just uncomment `exit 1`
+  logger -t "${UPSTART_JOB}" "ERROR: intentional exit called by /etc/init/arc-adbd.override"
+  exit 1
+
+  # Validity check against serial number is derived from Android CTS.
+  if ! echo "${SERIALNUMBER}" | grep -q -E '^[0-9A-Za-z]{6,20}$'; then
+    logger -t "${UPSTART_JOB}" "ERROR: Serial number is invalid."
+    stop
+    exit 0
+  fi
+
+  # Clean up a stale pid file if exists.
+  if ! rm -f "${PIDFILE}"; then
+    logger -t "${UPSTART_JOB}" "ERROR: Failed to remove ${PIDFILE}"
+    stop
+    exit 0
+  fi
+  udc_devs=$(ls /sys/class/udc 2>/dev/null || true)
+  if [ -z "${udc_devs}" ]; then
+    modprobe dummy_hcd || true
+  fi
+end script
