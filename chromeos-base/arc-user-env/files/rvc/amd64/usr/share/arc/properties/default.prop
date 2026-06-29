@@ -48,3 +48,4 @@ dalvik.vm.isa.x86_64.features=default
 dalvik.vm.isa.x86.variant=x86_64
 dalvik.vm.isa.x86.features=default
 persist.sys.usb.config=adb
+ro.build.fingerprint=google/fydroid_rt_amd64/fydroid-rt_amd64:11/RD2A.211001.002/simon06261205:userdebug/test-keys

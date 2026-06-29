@@ -82,6 +82,8 @@ configure_video_card() {
   if use video_cards_amdgpu; then
     gl_driver="zink"
     vulkan_hal="radeon"
+    echo "mesa.loader.driver.override=zink" >> ${prop}
+    echo "mesa.libgl.kopper.disable=1" >> ${prop}
   elif use video_cards_vmware; then
     gl_driver="svga"
     vulkan_hal=""
@@ -97,7 +99,6 @@ configure_video_card() {
 
   einfo "arc-user-env: video card -> GL=${gl_driver} vulkan=${vulkan_hal:-<none>}"
   sed -i \
-    -e "s|^mesa\.loader\.driver\.override=.*|mesa.loader.driver.override=${gl_driver}|" \
     -e "s|^ro\.hardware\.vulkan=.*|ro.hardware.vulkan=${vulkan_hal}|" \
     "${prop}" || die "failed to set video card props in ${prop}"
 }
