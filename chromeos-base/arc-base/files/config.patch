@@ -37,8 +37,8 @@ index 08f97413dc..cf11e902d9 100644
 +      {
 +        "path": "/dev/dma_heap/system",
 +        "type": "c",
-+        "major": 250,
-+        "minor": 0,
++        "dynamicMajor": true,
++        "dynamicMinor": true,
 +        "fileMode": 438,
 +        "uid": 0,
 +        "gid": 0
@@ -46,8 +46,8 @@ index 08f97413dc..cf11e902d9 100644
 +      {
 +        "path": "/dev/dma_heap/cma",
 +        "type": "c",
-+        "major": 250,
-+        "minor": 1,
++        "dynamicMajor": true,
++        "dynamicMinor": true,
 +        "fileMode": 438,
 +        "uid": 0,
 +        "gid": 0
