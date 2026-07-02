@@ -12,7 +12,9 @@ HOMEPAGE="http://fydeos.com"
 LICENSE="BSD-Google"
 SLOT="0"
 KEYWORDS="arm64 amd64"
-IUSE="video_cards_rockchip video_cards_vmware"
+# houdini / ndk_translation: which ARM-on-x86 translator this (amd64) board ships.
+# Set per board profile (houdini=Intel, ndk_translation=AMD); mutually exclusive.
+IUSE="video_cards_rockchip video_cards_vmware houdini ndk_translation"
 
 REQUIRED_USE="
   arm64? (
@@ -68,6 +70,23 @@ src_install() {
   doins ${FILESDIR}/${board}/*.cil ${FILESDIR}/${board}/arc_file_contexts
   insinto /opt/google/containers/android
   doins system.raw.img vendor.raw.img
+
+  # Dual native bridge (amd64 only): install the board's ARM-on-x86 translator
+  # squashfs as native_bridge.squashfs. arc-base's config.json loop-mounts it at
+  # the container's /vendor/nb and arc-setup's pre-chroot hook binds its guest ARM
+  # ISA dirs. Selection is by USE flag (houdini=Intel, ndk_translation=AMD; houdini
+  # SIGTRAPs on AMD). Both images are produced by the fydroid Android build
+  # (m nativebridgeimages) and shipped in the amd64 tarball. arm64/apple boards
+  # run ARM natively and ship neither. See
+  # device/fydeos/docs/native-bridge-dual-squashfs.md.
+  if use amd64; then
+    if use ndk_translation; then
+      newins ndk_translation.squashfs native_bridge.squashfs
+    elif use houdini; then
+      newins houdini.squashfs native_bridge.squashfs
+    fi
+  fi
+
   keepdir /opt/google/containers/android/rootfs/root
   keepdir /opt/google/containers/android/rootfs/android-data
   fowners android-root:android-root /opt/google/containers/android/rootfs
