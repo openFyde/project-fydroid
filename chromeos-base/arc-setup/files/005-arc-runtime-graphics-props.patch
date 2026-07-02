@@ -21,7 +21,7 @@ Index: setup/arc_property_util.cc
  };
  
  // The path in the chromeos-config database where Android properties will be
-@@ -172,6 +177,81 @@
+@@ -172,6 +177,82 @@
    return false;
  }
  
@@ -46,14 +46,14 @@ Index: setup/arc_property_util.cc
 +  return value;
 +}
 +
-+// fydroid: a single amd64 image ships on both Intel and AMD boards, so the ARC
-+// graphics properties must be chosen from the actual GPU at runtime rather than
-+// baked into build.prop. Detect the primary GPU -- the VGA-class (0x030000) PCI
-+// device with boot_vga=1 -- and map its vendor id to props. Mirrors the
-+// boot_vga detection in vm_tools/concierge/pci_utils.cc. GL is left to mesa's
-+// PCI auto-detection (iris on Intel; amdgpu->zink via the ARC mesa patch on AMD),
-+// except AMD also forces zink explicitly because radeonsi needs LLVM which the
-+// ARC mesa build omits.
++// fydroid: a single amd64 image ships on Intel, AMD and NVIDIA boards, so the
++// ARC graphics properties must be chosen from the actual GPU at runtime rather
++// than baked into build.prop. Detect the primary GPU -- the VGA-class (0x030000)
++// PCI device with boot_vga=1 -- and map its vendor id to props. Mirrors the
++// boot_vga detection in vm_tools/concierge/pci_utils.cc. Intel uses native iris
++// GL (mesa PCI auto-detection) + anv Vulkan; AMD and NVIDIA use GL via zink
++// (radeonsi needs LLVM, absent in the ARC mesa build; nouveau GL is weak) on
++// radv / nvk respectively.
 +void AppendGraphicsProperties(const base::FilePath& pci_devices_path,
 +                              std::string* dest) {
 +  constexpr uint32_t kVgaDeviceClass = 0x030000;
@@ -82,16 +82,17 @@ Index: setup/arc_property_util.cc
 +  }
 +  switch (vendor_id.value()) {
 +    case 0x8086:  // Intel
-+      *dest += "ro.hardware.vulkan=intel
-+";
++      *dest += "ro.hardware.vulkan=intel\n";
 +      break;
 +    case 0x1002:  // AMD
-+      *dest += "ro.hardware.vulkan=radeon
-+";
-+      *dest += "mesa.loader.driver.override=zink
-+";
-+      *dest += "mesa.libgl.kopper.disable=1
-+";
++      *dest += "ro.hardware.vulkan=radeon\n";
++      *dest += "mesa.loader.driver.override=zink\n";
++      *dest += "mesa.libgl.kopper.disable=1\n";
++      break;
++    case 0x10de:  // NVIDIA
++      *dest += "ro.hardware.vulkan=nvk\n";
++      *dest += "mesa.loader.driver.override=zink\n";
++      *dest += "mesa.libgl.kopper.disable=1\n";
 +      break;
 +    default:
 +      LOG(WARNING) << "arc: unrecognized primary GPU vendor " << vendor_id.value()
@@ -103,7 +104,7 @@ Index: setup/arc_property_util.cc
  bool ExpandPropertyContents(const std::string& content,
                              brillo::CrosConfigInterface* config,
                              scoped_refptr<::dbus::Bus> bus,
-@@ -336,6 +416,13 @@
+@@ -336,6 +417,13 @@
        new_properties += extra_properties;
        modified_properties += extra_properties;
        break;
@@ -117,7 +118,7 @@ Index: setup/arc_property_util.cc
    }
  
    *expanded_content = new_properties;
-@@ -744,7 +831,7 @@
+@@ -744,7 +832,7 @@
         // PropertyLoadBootDefaults() tries to open it.
         {std::tuple<const char*, bool, ExtraProps>{"default.prop", true,
                                                    ExtraProps::kNone},
