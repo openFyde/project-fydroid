@@ -7,6 +7,13 @@ cros_post_src_prepare_arcplus() {
   # Stage AOSP 13 DLKM partition build.props to /run/arc/host_generated. Optional
   # entries, so this is harmless on rvc (the props simply aren't deployed there).
   eapply ${ARC_BASHRC_FILESDIR}/003-add-dlkm-props.patch
+  # Dual native bridge: houdini (USE=houdini, Intel) / ndk_translation
+  # (USE=ndk_translation, AMD) are shipped as a squashfs that run_oci mounts at
+  # /vendor/nb (see arc-base config.json). Make ndk selection work with that
+  # symlink-only rootfs layout and bind the guest ARM ISA dirs from /vendor/nb.
+  # Supersedes 002's in-rootfs houdini arm bind. See
+  # device/fydeos/docs/native-bridge-dual-squashfs.md.
+  eapply ${ARC_BASHRC_FILESDIR}/004-add-native-bridge-squashfs.patch
   use arc_low_profile && eapply ${FILESDIR}/lowram_profile.patch
 }
 

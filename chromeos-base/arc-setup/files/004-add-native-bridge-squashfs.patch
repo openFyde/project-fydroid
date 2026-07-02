@@ -1,0 +1,94 @@
+Index: setup/arc_setup.cc
+===================================================================
+--- setup.orig/arc_setup.cc
++++ setup/arc_setup.cc
+@@ -865,8 +865,17 @@
+   bool is_houdini_available = kUseHoudini || kUseHoudini64;
+   bool is_ndk_translation_available = kUseNdkTranslation;
+ 
+-  if (!base::PathExists(arc_paths_->android_rootfs_directory.Append(
+-          "system/lib/libndk_translation.so"))) {
++  // fydroid ships ndk_translation in a squashfs mounted at /vendor/nb by
++  // run_oci/config.json; the image only carries a symlink into that mount, which
++  // dangles until the mount happens. Treat the symlink as "available" (base::
++  // IsLink is true even for a dangling link) so the native-bridge selection is
++  // driven by the ndk_translation USE flag, not by the presence of the physical
++  // library in the (squashfs-less) rootfs.
++  const base::FilePath ndk_translation_marker =
++      arc_paths_->android_rootfs_directory.Append(
++          "system/lib/libndk_translation.so");
++  if (!base::PathExists(ndk_translation_marker) &&
++      !base::IsLink(ndk_translation_marker)) {
+     // Allow developers to use custom android build
+     // without ndk-translation in it.
+     is_ndk_translation_available = false;
+@@ -2313,33 +2322,43 @@
+ void ArcSetup::BindMountInContainerNamespaceOnPreChroot(
+     const base::FilePath& rootfs,
+     const ArcBinaryTranslationType binary_translation_type) {
+-  if (binary_translation_type == ArcBinaryTranslationType::HOUDINI) {
+-    // system_lib_arm either is empty or contains ndk-translation's libraries.
+-    // Since houdini is selected bind-mount its libraries instead.
+-    //
+-    // Some builds ship system/lib/arm as a symlink to /vendor/lib/arm (the
+-    // Android-x86 Houdini layout) rather than a real directory. In that case the
+-    // libraries are already reachable via the symlink once inside the container,
+-    // and bind-mounting onto the symlink fails here because the absolute target
+-    // is resolved against the (not-yet-chroot'd) host root. Skip the bind-mount
+-    // for the symlink layout.
+-    const base::FilePath system_lib_arm =
+-        rootfs.Append(arc_paths_->system_lib_arm_directory_relative);
+-    if (!base::IsLink(system_lib_arm)) {
+-      EXIT_IF(
+-          !arc_mounter_->BindMount(rootfs.Append("vendor/lib/arm"),
+-                                   system_lib_arm));
++  // fydroid: the ARM translator (houdini or ndk_translation, chosen at build
++  // time by the houdini / ndk_translation USE flag) is shipped as a squashfs
++  // that run_oci/config.json loop-mounts at /vendor/nb, not baked into the image.
++  // The payload keeps the translator's native paths (houdini under vendor/...,
++  // ndk_translation under system/...). system/lib/arm etc. are empty bind targets
++  // in the image; bind the guest ARM ISA lib+bin dirs from the mount over them so
++  // the guest linker/loader finds them. This pre-chroot hook runs after the
++  // config.json mounts are applied, so /vendor/nb is available here.
++  base::FilePath nb_payload;
++  switch (binary_translation_type) {
++    case ArcBinaryTranslationType::HOUDINI:
++      nb_payload = rootfs.Append("vendor/nb/vendor");
++      break;
++    case ArcBinaryTranslationType::NDK_TRANSLATION:
++      nb_payload = rootfs.Append("vendor/nb/system");
++      break;
++    case ArcBinaryTranslationType::NONE:
++      break;
++  }
++  if (!nb_payload.empty() &&
++      base::DirectoryExists(nb_payload.Append("lib/arm"))) {
++    EXIT_IF(!arc_mounter_->BindMount(
++        nb_payload.Append("lib/arm"),
++        rootfs.Append(arc_paths_->system_lib_arm_directory_relative)));
++    if (base::DirectoryExists(nb_payload.Append("lib64/arm64"))) {
++      EXIT_IF(!arc_mounter_->BindMount(
++          nb_payload.Append("lib64/arm64"),
++          rootfs.Append(arc_paths_->system_lib64_arm64_directory_relative)));
+     }
+-
+-    if (kUseHoudini64) {
+-      // Bind mount arm64 directory for houdini64.
+-      const base::FilePath system_lib64_arm64 =
+-          rootfs.Append(arc_paths_->system_lib64_arm64_directory_relative);
+-      if (!base::IsLink(system_lib64_arm64)) {
+-        EXIT_IF(
+-            !arc_mounter_->BindMount(rootfs.Append("vendor/lib64/arm64"),
+-                                     system_lib64_arm64));
+-      }
++    // Guest linker/app_process live under bin/arm{,64}.
++    if (base::DirectoryExists(nb_payload.Append("bin/arm"))) {
++      EXIT_IF(!arc_mounter_->BindMount(nb_payload.Append("bin/arm"),
++                                       rootfs.Append("system/bin/arm")));
++    }
++    if (base::DirectoryExists(nb_payload.Append("bin/arm64"))) {
++      EXIT_IF(!arc_mounter_->BindMount(nb_payload.Append("bin/arm64"),
++                                       rootfs.Append("system/bin/arm64")));
+     }
+   }
+ 
