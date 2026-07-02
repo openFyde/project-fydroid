@@ -1,17 +1,19 @@
 diff --git a/arc/container/bundle/rvc/config.json b/arc/container/bundle/rvc/config.json
 --- a/arc/container/bundle/rvc/config.json
 +++ b/arc/container/bundle/rvc/config.json
-@@ -213,6 +213,16 @@
+@@ -213,6 +213,18 @@
        ]
      },
      {
 +      "destination": "/vendor/nb",
-+      "type": "squashfs",
-+      "source": "/opt/google/containers/android/native_bridge.squashfs",
++      "type": "bind",
++      "source": "/opt/google/containers/android/vendor/nb",
 +      "options": [
-+        "loop",
++        "rslave",
++        "bind",
 +        "ro",
-+        "nodev"
++        "nodev",
++        "exec"
 +      ]
 +    },
 +    {
