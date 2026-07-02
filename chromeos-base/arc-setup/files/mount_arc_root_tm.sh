@@ -8,6 +8,12 @@ VENDOR_IMG=${CONTAINERS}/vendor.raw.img
 NB_IMG=${CONTAINERS}/native_bridge.squashfs
 ROOT_MNT=${CONTAINERS}/rootfs/root
 VENDOR_MNT=${CONTAINERS}/vendor
+# Standalone mount point for the native-bridge squashfs. It must NOT live under
+# VENDOR_MNT: adding a child mount there makes run_oci's non-recursive MS_BIND of
+# /vendor into the container's user namespace fail with EINVAL (a mount with
+# locked child mounts can't be bind-mounted non-recursively). config.json binds
+# this into the container at /vendor/nb instead.
+NB_MNT=${CONTAINERS}/nb
 OVERLAYS=/mnt/stateful_partition/unencrypted/android
 CLEAN_ARC_OVERLAY=${OVERLAYS}/.clean_overlay
 ro_dir=${OVERLAYS}/root
@@ -132,20 +138,19 @@ mount_img() {
 }
 
 # Dual ARM native bridge (houdini / ndk_translation): loop-mount the
-# CPU/USE-selected translator squashfs onto the vendor overlay's /nb directory
-# (provided by vendor.raw.img), AFTER the vendor image is mounted. config.json
-# then BIND-mounts /opt/google/containers/android/vendor/nb into the container at
-# /vendor/nb. The loop mount must happen here, not via a config.json loop entry:
-# a config.json loop mount runs in the outer namespace before /vendor is bound,
-# so it lands on the empty system-image /vendor stub and run_oci creates
-# /vendor/nb as a placeholder file -> "Not a directory". No-op on boards that
-# ship no translator image. See device/fydeos/docs/native-bridge-dual-squashfs.md.
+# CPU/USE-selected translator squashfs at the standalone NB_MNT. config.json then
+# BIND-mounts NB_MNT into the container at /vendor/nb. The loop mount must happen
+# here, not via a config.json loop entry: a config.json loop mount runs in the
+# outer namespace before /vendor is bound, so it lands on the empty system-image
+# /vendor stub and run_oci creates /vendor/nb as a placeholder file
+# ("Not a directory"). NB_MNT is deliberately outside VENDOR_MNT (see NB_MNT
+# comment). No-op on boards that ship no translator image.
+# See device/fydeos/docs/native-bridge-dual-squashfs.md.
 mount_native_bridge() {
   [ -f "$NB_IMG" ] || return 0
-  local nb_mnt="${VENDOR_MNT}/nb"
-  check_mnt "$nb_mnt" || return 0
-  [ -d "$nb_mnt" ] || die "$nb_mnt missing (vendor image lacks /nb dir)"
-  mount -o loop,ro,nodev "$NB_IMG" "$nb_mnt" || die "cannot mount $NB_IMG at $nb_mnt"
+  check_mnt "$NB_MNT" || return 0
+  check_dir "$NB_MNT"
+  mount -o loop,ro,nodev "$NB_IMG" "$NB_MNT" || die "cannot mount $NB_IMG at $NB_MNT"
 }
 
 # Mount the cgroup v2 (unified) hierarchy for the container. libcontainer creates

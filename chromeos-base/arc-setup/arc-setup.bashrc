@@ -27,6 +27,11 @@ cros_post_src_install_arcplus() {
     insinto /etc/init
     doins ${ARC_BASHRC_FILESDIR}/arc-system-mount.override
     keepdir /opt/google/containers/android/vendor
+    # Mount point for the native-bridge translator squashfs (mount_arc_root_tm.sh
+    # loop-mounts it here; config.json binds it into the container /vendor/nb).
+    # Kept outside .../vendor so the /vendor bind stays childless (else its
+    # non-recursive MS_BIND into the user namespace fails EINVAL).
+    keepdir /opt/google/containers/android/nb
     exeinto /usr/sbin
     # Android 13 (T) uses a variant of mount_arc_root.sh that also sets up the
     # container's cgroup v2 hierarchy (and drops the unused android.manage.fifo).

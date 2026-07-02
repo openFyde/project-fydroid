@@ -7,7 +7,7 @@ diff --git a/arc/container/bundle/rvc/config.json b/arc/container/bundle/rvc/con
      {
 +      "destination": "/vendor/nb",
 +      "type": "bind",
-+      "source": "/opt/google/containers/android/vendor/nb",
++      "source": "/opt/google/containers/android/nb",
 +      "options": [
 +        "rslave",
 +        "bind",
