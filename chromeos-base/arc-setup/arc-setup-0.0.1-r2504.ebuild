@@ -38,6 +38,7 @@ IUSE="
 	lvm_stateful_partition
 	ndk_translation
 	arc_low_profile
+	video_cards_i965
 	test"
 
 REQUIRED_USE="|| ( arcpp arcvm )"

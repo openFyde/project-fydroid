@@ -21,7 +21,7 @@ Index: setup/arc_property_util.cc
  };
  
  // The path in the chromeos-config database where Android properties will be
-@@ -172,6 +177,82 @@
+@@ -172,6 +177,88 @@
    return false;
  }
  
@@ -50,10 +50,10 @@ Index: setup/arc_property_util.cc
 +// ARC graphics properties must be chosen from the actual GPU at runtime rather
 +// than baked into build.prop. Detect the primary GPU -- the VGA-class (0x030000)
 +// PCI device with boot_vga=1 -- and map its vendor id to props. Mirrors the
-+// boot_vga detection in vm_tools/concierge/pci_utils.cc. Intel uses native iris
-+// GL (mesa PCI auto-detection) + anv Vulkan; AMD and NVIDIA use GL via zink
-+// (radeonsi needs LLVM, absent in the ARC mesa build; nouveau GL is weak) on
-+// radv / nvk respectively.
++// boot_vga detection in vm_tools/concierge/pci_utils.cc. Intel uses native GL
++// (mesa PCI auto-detection: iris on Gen8+, crocus on Gen4-7) + Vulkan anv/hasvk;
++// AMD and NVIDIA use GL via zink (radeonsi needs LLVM, absent in the ARC mesa
++// build; nouveau GL is weak) on radv / nvk respectively.
 +void AppendGraphicsProperties(const base::FilePath& pci_devices_path,
 +                              std::string* dest) {
 +  constexpr uint32_t kVgaDeviceClass = 0x030000;
@@ -82,7 +82,13 @@ Index: setup/arc_property_util.cc
 +  }
 +  switch (vendor_id.value()) {
 +    case 0x8086:  // Intel
-+      *dest += "ro.hardware.vulkan=intel\n";
++      // Gen4-7 (Haswell/Broadwell/Bay Trail) has no anv support and uses the
++      // legacy intel_hasvk Vulkan HAL; picked at build time via the
++      // video_cards_i965 USE flag (a board is a single Intel generation). Gen8+
++      // (Skylake and newer) uses anv. GL auto-detects crocus vs iris by PCI id,
++      // so no GL override is needed.
++      *dest += USE_VIDEO_CARDS_I965 ? "ro.hardware.vulkan=intel_hasvk\n"
++                                    : "ro.hardware.vulkan=intel\n";
 +      break;
 +    case 0x1002:  // AMD
 +      *dest += "ro.hardware.vulkan=radeon\n";
@@ -104,7 +110,7 @@ Index: setup/arc_property_util.cc
  bool ExpandPropertyContents(const std::string& content,
                              brillo::CrosConfigInterface* config,
                              scoped_refptr<::dbus::Bus> bus,
-@@ -336,6 +417,13 @@
+@@ -336,6 +423,13 @@
        new_properties += extra_properties;
        modified_properties += extra_properties;
        break;
@@ -118,7 +124,7 @@ Index: setup/arc_property_util.cc
    }
  
    *expanded_content = new_properties;
-@@ -744,7 +832,7 @@
+@@ -744,7 +838,7 @@
         // PropertyLoadBootDefaults() tries to open it.
         {std::tuple<const char*, bool, ExtraProps>{"default.prop", true,
                                                    ExtraProps::kNone},
@@ -127,3 +133,15 @@ Index: setup/arc_property_util.cc
          {"system_ext_build.prop", true, ExtraProps::kNone},
          // fydroid: AOSP 13 DLKM partitions. Optional -- absent on AOSP 11 (rvc),
          // so silently skipped when the host prop file is not deployed. The
+Index: setup/BUILD.gn
+===================================================================
+--- setup.orig/BUILD.gn
++++ setup/BUILD.gn
+@@ -80,6 +80,7 @@
+     "USE_HOUDINI64=${use.houdini64}",
+     "USE_LVM_STATEFUL_PARTITION=${use.lvm_stateful_partition}",
+     "USE_NDK_TRANSLATION=${use.ndk_translation}",
++    "USE_VIDEO_CARDS_I965=${use.video_cards_i965}",
+   ]
+ }
+ 
