@@ -1,0 +1,128 @@
+Index: setup/arc_property_util.cc
+===================================================================
+--- setup.orig/arc_property_util.cc
++++ setup/arc_property_util.cc
+@@ -20,6 +20,7 @@
+ #include <base/process/launch.h>
+ #include <base/strings/strcat.h>
+ #include <base/strings/string_split.h>
++#include <base/strings/string_number_conversions.h>
+ #include <base/strings/string_util.h>
+ #include <base/strings/stringprintf.h>
+ #include <base/time/time.h>
+@@ -51,6 +52,10 @@
+ 
+   // ro.soc.manufacturer and .model, parsed from /sys/bus/soc/devices.
+   kArmSoc,
++
++  // fydroid: ARC graphics properties (Vulkan HAL variant + GL driver override)
++  // chosen from the detected primary GPU at runtime.
++  kGraphics,
+ };
+ 
+ // The path in the chromeos-config database where Android properties will be
+@@ -172,6 +177,81 @@
+   return false;
+ }
+ 
++// Reads a PCI sysfs attribute that holds a single integer, either hex
++// (vendor/class = "0x8086") or decimal (boot_vga = "1"). Returns nullopt on any
++// read/parse error.
++std::optional<uint32_t> ReadPciSysfsU32(const base::FilePath& path) {
++  std::string data;
++  if (!base::ReadFileToString(path, &data)) {
++    return std::nullopt;
++  }
++  const std::string trimmed = std::string(
++      base::TrimWhitespaceASCII(data, base::TrimPositions::TRIM_ALL));
++  uint32_t value = 0;
++  const bool ok =
++      base::StartsWith(trimmed, "0x", base::CompareCase::INSENSITIVE_ASCII)
++          ? base::HexStringToUInt(trimmed, &value)
++          : base::StringToUint(trimmed, &value);
++  if (!ok) {
++    return std::nullopt;
++  }
++  return value;
++}
++
++// fydroid: a single amd64 image ships on both Intel and AMD boards, so the ARC
++// graphics properties must be chosen from the actual GPU at runtime rather than
++// baked into build.prop. Detect the primary GPU -- the VGA-class (0x030000) PCI
++// device with boot_vga=1 -- and map its vendor id to props. Mirrors the
++// boot_vga detection in vm_tools/concierge/pci_utils.cc. GL is left to mesa's
++// PCI auto-detection (iris on Intel; amdgpu->zink via the ARC mesa patch on AMD),
++// except AMD also forces zink explicitly because radeonsi needs LLVM which the
++// ARC mesa build omits.
++void AppendGraphicsProperties(const base::FilePath& pci_devices_path,
++                              std::string* dest) {
++  constexpr uint32_t kVgaDeviceClass = 0x030000;
++  base::FileEnumerator devices(pci_devices_path, /*recursive=*/false,
++                               base::FileEnumerator::DIRECTORIES);
++  std::optional<uint32_t> vendor_id;
++  for (base::FilePath dev = devices.Next(); !dev.empty();
++       dev = devices.Next()) {
++    const std::optional<uint32_t> device_class =
++        ReadPciSysfsU32(dev.Append("class"));
++    if (!device_class || device_class.value() != kVgaDeviceClass) {
++      continue;
++    }
++    const std::optional<uint32_t> boot_vga =
++        ReadPciSysfsU32(dev.Append("boot_vga"));
++    if (!boot_vga || boot_vga.value() != 1) {
++      continue;
++    }
++    vendor_id = ReadPciSysfsU32(dev.Append("vendor"));
++    break;
++  }
++  if (!vendor_id) {
++    LOG(WARNING) << "arc: no primary (boot_vga) GPU found; leaving ARC graphics "
++                    "properties unset";
++    return;
++  }
++  switch (vendor_id.value()) {
++    case 0x8086:  // Intel
++      *dest += "ro.hardware.vulkan=intel
++";
++      break;
++    case 0x1002:  // AMD
++      *dest += "ro.hardware.vulkan=radeon
++";
++      *dest += "mesa.loader.driver.override=zink
++";
++      *dest += "mesa.libgl.kopper.disable=1
++";
++      break;
++    default:
++      LOG(WARNING) << "arc: unrecognized primary GPU vendor " << vendor_id.value()
++                   << "; leaving ARC graphics properties unset";
++      break;
++  }
++}
++
+ bool ExpandPropertyContents(const std::string& content,
+                             brillo::CrosConfigInterface* config,
+                             scoped_refptr<::dbus::Bus> bus,
+@@ -336,6 +416,13 @@
+       new_properties += extra_properties;
+       modified_properties += extra_properties;
+       break;
++
++    case ExtraProps::kGraphics:
++      AppendGraphicsProperties(base::FilePath("/sys/bus/pci/devices"),
++                               &extra_properties);
++      new_properties += extra_properties;
++      modified_properties += extra_properties;
++      break;
+   }
+ 
+   *expanded_content = new_properties;
+@@ -744,7 +831,7 @@
+        // PropertyLoadBootDefaults() tries to open it.
+        {std::tuple<const char*, bool, ExtraProps>{"default.prop", true,
+                                                   ExtraProps::kNone},
+-        {"build.prop", false, ExtraProps::kNone},
++        {"build.prop", false, ExtraProps::kGraphics},
+         {"system_ext_build.prop", true, ExtraProps::kNone},
+         // fydroid: AOSP 13 DLKM partitions. Optional -- absent on AOSP 11 (rvc),
+         // so silently skipped when the host prop file is not deployed. The

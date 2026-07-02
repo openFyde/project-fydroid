@@ -14,6 +14,11 @@ cros_post_src_prepare_arcplus() {
   # Supersedes 002's in-rootfs houdini arm bind. See
   # device/fydeos/docs/native-bridge-dual-squashfs.md.
   eapply ${ARC_BASHRC_FILESDIR}/004-add-native-bridge-squashfs.patch
+  # Runtime graphics selection: one amd64 image ships on both Intel and AMD
+  # boards, so arc-prepare-host-generated-dir detects the primary GPU (boot_vga)
+  # and appends the GPU props (ro.hardware.vulkan, and AMD's zink GL override)
+  # to build.prop before the container starts, instead of baking them in.
+  eapply ${ARC_BASHRC_FILESDIR}/005-arc-runtime-graphics-props.patch
   use arc_low_profile && eapply ${FILESDIR}/lowram_profile.patch
 }
 
