@@ -860,16 +860,21 @@
 /var/run(/.*)?                  u:object_r:rootfs:s0
 /dev/dri(/.*)?                  u:object_r:gpu_device:s0
 /vendor/lib(64)?/libcros_gralloc\.so                                          u:object_r:same_process_hal_file:s0
+/system/lib(64)?/libndk_translation\.so                             u:object_r:same_process_hal_file:s0
+/system/lib(64)?/libndk_translation_.*\.so                          u:object_r:same_process_hal_file:s0
 /vendor/lib(64)?/hw/android\.hardware\.graphics\.mapper@4\.0-impl\.minigbm\.so  u:object_r:same_process_hal_file:s0
 /var/run/arc(/.*)?              u:object_r:arc_file:s0
 /var/run/cras(/.*)?             u:object_r:cras_socket:s0
 /var/run/camera(/.*)?           u:object_r:camera_socket:s0
+/system/lib/arm(/.*)?                                               u:object_r:same_process_hal_file:s0
 /vendor/bin/arm(64)?(/.*)?				u:object_r:same_process_hal_file:s0
+/system/bin/arm(64)?(/.*)?                                          u:object_r:same_process_hal_file:s0
 /var/run/arc/adb(/.*)?          u:object_r:adb_socket:s0
 /sys/kernel/debug/?             u:object_r:debugfs:s0
 /data/misc/wltrace(/.*)?        u:object_r:wl_trace_data_file:s0
 /vendor/bin/houdini(64)?           			u:object_r:same_process_hal_file:s0
 /var/run/arc/sdcard(/.*)?       u:object_r:storage_file:s0
+/system/lib64/arm64(/.*)?                                           u:object_r:same_process_hal_file:s0
 /data/vendor/wifi/wpa(/.*)?                                                   u:object_r:wpa_data_file:s0
 /var/run/arc/apkcache(/.*)?     u:object_r:apkcache_file:s0
 /var/run/arc/bugreport(/.*)?    u:object_r:debug_bugreport:s0
@@ -880,6 +885,7 @@
 /var/run/chrome/arc_bridge.sock u:object_r:arc_bridge_socket:s0
 /var/run/arc/arc-bugreport(/.*)?    u:object_r:debug_arc_bugreport:s0
 /data/system/devices/keychars(/.*)?     u:object_r:kcm_data:s0
+/system/bin/ndk_translation_program_runner_binfmt_misc(_arm64)?     u:object_r:same_process_hal_file:s0
 /dummy                          u:object_r:rootfs:s0
 /dev/mali0                      u:object_r:gpu_device:s0
 /dev/sw_sync                    u:object_r:sw_sync_dev:s0
@@ -888,6 +894,7 @@
 /var/run/camera                 u:object_r:camera_dir:s0
 /var/run/chrome                 u:object_r:chrome_file:s0
 /config/sdcardfs                u:object_r:rootfs:s0
+/file_contexts\.bin             u:object_r:file_contexts_file:s0
 /vendor/bin/hw/arcpower                                                      u:object_r:hal_power_default_exec:s0
 /system/bin/arcwlservice        u:object_r:arc_wake_lock_exec:s0
 /system/bin/fydroid_lmkd        u:object_r:lmkd_exec:s0

@@ -1315,6 +1315,7 @@
 (allow vendor_init_33_0 vendor_houdini_prop (file (read getattr map open)))
 (allow vendor_init_33_0 binfmt_miscfs_33_0 (file (write)))
 (allow vendor_init_33_0 binfmt_miscfs_33_0 (chr_file (ioctl read write create getattr setattr lock append map unlink open watch watch_reads)))
+(allow app_zygote_33_0 same_process_hal_file_33_0 (file (read getattr map execute open)))
 (allow vendor_init_33_0 vendor_mesa_prop (property_service (set)))
 (allow vendor_init_33_0 vendor_mesa_prop (file (read getattr map open)))
 (typetransition hal_wifi_supplicant_default wifi_data_file_33_0 dir "sockets" wpa_socket)
