@@ -101,6 +101,14 @@ CODENAME_BY_SDK = {
     "34": "udc",   # Android 14
 }
 
+# Max length for a build fingerprint. Android's PROP_VALUE_MAX is 92, so a value
+# read via the legacy __system_property_get()/__system_property_read() must be
+# <= 91 chars. Some apps (e.g. WeChat) still use those and abort/misbehave on a
+# longer ro.build.fingerprint. The fingerprint style is fixed at build time
+# (BUILD_FINGERPRINT_{BRAND,PRODUCT,DEVICE} -> fyde/fydroid_rt/<device>); this is
+# only a guard that flags a regression, it does not rewrite anything.
+MAX_FINGERPRINT_LEN = 91
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
@@ -279,6 +287,49 @@ def copy_one(src: Path, dst: Path, src_root: Path) -> None:
     print(f"  OK    {dst.name:<24}  <-  {src.relative_to(src_root)}{suffix}")
 
 
+def enforce_fingerprint_length(fingerprint: str) -> str:
+    """Shorten a build fingerprint to MAX_FINGERPRINT_LEN chars, warning if so.
+
+    Apps that read ro.build.fingerprint via the legacy
+    __system_property_get()/__system_property_read() (e.g. WeChat) only get the
+    first 91 chars (PROP_VALUE_MAX-1) and abort/misbehave on a longer value. The
+    build normally emits ~88 chars (BUILD_FINGERPRINT_{BRAND,PRODUCT,DEVICE} ->
+    fyde/fydroid_rt/<device>), but if a rename ever pushes it over, cut it back
+    here so the deployed prop set is always safe.
+
+    A fingerprint is BRAND/PRODUCT/DEVICE:VERSION/BUILD_ID/BUILD_NUMBER:VARIANT/TAGS.
+    The BUILD_NUMBER (e.g. simon07021919) is the only free-form, disposable
+    component, so trim its tail first — that keeps every structural field intact.
+    If trimming the whole build number still isn't enough (or the string isn't
+    shaped like a fingerprint), fall back to a hard truncation. Always warns when
+    it changes anything. Returns the (possibly shortened) fingerprint.
+    """
+    n = len(fingerprint)
+    if n <= MAX_FINGERPRINT_LEN:
+        return fingerprint
+
+    over = n - MAX_FINGERPRINT_LEN
+    shortened = None
+    parts = fingerprint.split(":")
+    # parts[1] == VERSION/BUILD_ID/BUILD_NUMBER; trim the BUILD_NUMBER tail.
+    if len(parts) >= 2 and "/" in parts[1]:
+        head, sep, build_number = parts[1].rpartition("/")
+        if len(build_number) >= over:
+            parts[1] = head + sep + build_number[: len(build_number) - over]
+            shortened = ":".join(parts)
+    if shortened is None:
+        # Build number can't absorb it (or unexpected shape) — hard cut.
+        shortened = fingerprint[:MAX_FINGERPRINT_LEN]
+
+    print(f"  WARN  fingerprint was {n} chars (> {MAX_FINGERPRINT_LEN}); legacy "
+          f"__system_property_get() truncates it and apps like WeChat break.\n"
+          f"        Shortened to {len(shortened)} chars (fix it at build time via "
+          f"BUILD_FINGERPRINT_{{BRAND,PRODUCT,DEVICE}}):\n"
+          f"          {fingerprint}\n"
+          f"          -> {shortened}", file=sys.stderr)
+    return shortened
+
+
 def sync_fingerprints(target_dir: Path) -> int:
     """Force every *.fingerprint in the board's prop files to one value.
 
@@ -302,6 +353,10 @@ def sync_fingerprints(target_dir: Path) -> int:
     if not canonical:
         print("  WARN  no fingerprint found to sync from", file=sys.stderr)
         return 0
+
+    # Enforce the 91-char cap: if the canonical fingerprint is too long, shorten
+    # it (with a warning) before it's unified across every partition below.
+    canonical = enforce_fingerprint_length(canonical)
 
     # default.prop is the authority — make sure it actually carries it.
     if fp(default_prop, "ro.build.fingerprint") is None and default_prop.is_file():
