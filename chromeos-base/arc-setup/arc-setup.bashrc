@@ -38,4 +38,14 @@ cros_post_src_install_arcplus() {
     fi
     doexe ${ARC_BASHRC_FILESDIR}/umount_arc_root.sh
   fi
+
+  # Old-Intel (Gen4-7) boards: signal the runtime GPU detector (arc-setup patch
+  # 005) to emit ro.hardware.vulkan=intel_hasvk instead of anv. video_cards_i965
+  # is a VIDEO_CARDS_EXPAND flag and not in platform2's gn _IUSE, so this is a
+  # marker file read at container setup rather than a compile-time define.
+  if use video_cards_i965; then
+    insinto /usr/share/arc-setup
+    : > "${T}/intel_hasvk"
+    doins "${T}/intel_hasvk"
+  fi
 }
