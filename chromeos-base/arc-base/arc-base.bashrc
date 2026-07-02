@@ -11,4 +11,9 @@ cros_pre_src_prepare_patches() {
     eapply "${ARC_BASHRC_FILESDIR}/config-tm.patch" || die
   fi
   eapply  ${ARC_BASHRC_FILESDIR}/config.patch || die
+  # Dual native bridge: loop-mount the CPU/USE-selected translator squashfs
+  # (installed as /opt/google/containers/android/native_bridge.squashfs) into the
+  # container at /vendor/nb. arc-setup's pre-chroot hook binds the guest ARM ISA
+  # dirs from it. See device/fydeos/docs/native-bridge-dual-squashfs.md.
+  eapply  ${ARC_BASHRC_FILESDIR}/004-add-native-bridge-mount.patch || die
 }

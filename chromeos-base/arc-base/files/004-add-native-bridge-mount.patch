@@ -1,0 +1,20 @@
+diff --git a/arc/container/bundle/rvc/config.json b/arc/container/bundle/rvc/config.json
+--- a/arc/container/bundle/rvc/config.json
++++ b/arc/container/bundle/rvc/config.json
+@@ -213,6 +213,16 @@
+       ]
+     },
+     {
++      "destination": "/vendor/nb",
++      "type": "squashfs",
++      "source": "/opt/google/containers/android/native_bridge.squashfs",
++      "options": [
++        "loop",
++        "ro",
++        "nodev"
++      ]
++    },
++    {
+       "destination": "/apex",
+       "type": "tmpfs",
+       "source": "tmpfs",
