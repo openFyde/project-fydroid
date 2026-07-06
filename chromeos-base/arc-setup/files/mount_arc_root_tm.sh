@@ -29,8 +29,13 @@ vro_dir=${OVERLAYS}/vendor
 # namespace rooted in that delegated cgroup.
 CGROUP2_ROOT=/run/arc/cgroup
 
+# Signature file per read-only image, used by md5_verify to detect image
+# updates (and only then reset the writable overlay). Android 13 (T) removed
+# /default.prop from the root image, so root uses system/build.prop instead --
+# with the old entry, md5_verify failed on every boot and wiped root_up each
+# time, discarding anything injected into the overlay (e.g. GApps).
 declare -A _PROPS_MAP=(
-  ["root"]="default.prop"
+  ["root"]="system/build.prop"
   ["vendor"]="build.prop"
   )
 
@@ -103,7 +108,10 @@ clean_overlay() {
 md5_verify() {
   local ro_mnt=$1
   local prop_file=${_PROPS_MAP[$(basename $ro_mnt)]}
-  local md5_file="$(dirname ${ro_mnt})/.${prop_file}.md5"
+  # Flatten any path separators for the sidecar name (system/build.prop ->
+  # .root_system_build.prop.md5); prefixing the mount name also keeps root's
+  # sidecar distinct from vendor's .build.prop.md5.
+  local md5_file="$(dirname ${ro_mnt})/.$(basename $ro_mnt)_${prop_file//\//_}.md5"
   prop_file="${ro_mnt}/$prop_file"
   if ! md5sum -c --status $md5_file 2>/dev/null; then
     md5sum $prop_file > $md5_file
