@@ -27,6 +27,9 @@ RDEPEND="chromeos-base/arc-user-env"
 
 DEPEND="${RDEPEND}"
 
+# mksquashfs/unsquashfs run on the build host to recompress the container images.
+BDEPEND="app-arch/squashfs-tools"
+
 FTP_GITLAB_BASE_URI="ftp://ftp:ftp@ftp.fydeos.xyz/gitlab/"
 RESTRICT+=" mirror network-sandbox"
 
@@ -47,6 +50,53 @@ S="${WORKDIR}"
 pkg_setup() {
   enewgroup android-root
   enewuser android-root
+}
+
+# Recompress a squashfs container image in place from its shipped zstd to xz at
+# the maximum ratio squashfs supports, to reclaim rootfs space on the tight amd64
+# board. The images carry SELinux (security.*) labels; a plain non-root
+# unsquashfs would silently drop them, so we read the tree through a kernel
+# read-only loop mount (which faithfully exposes every xattr namespace) and run
+# mksquashfs as root so those labels, ownership and any device nodes survive.
+#   -b 1M       : 1 MiB blocks, the largest squashfs allows -> best ratio
+#   -Xbcj x86   : x86 BCJ filter only. The board kernel enables CONFIG_XZ_DEC_X86
+#                 but NOT CONFIG_XZ_DEC_ARM / _ARMTHUMB, so those filters would
+#                 produce blocks it cannot decode ("xz decompression failed, data
+#                 probably corrupt"). mksquashfs tries x86 and no-filter per block
+#                 and keeps the best, so every block stays decodable.
+#   -xattrs     : keep security.selinux et al.
+fydroid_repack_xz() {
+  local in="$1"
+  local out="${in}.xz-repack"
+  local mnt="${T}/repack.$$"
+
+  mkdir -p "${mnt}" || die "repack: mkdir ${mnt}"
+  sudo mount -t squashfs -o loop,ro "${in}" "${mnt}" \
+    || die "repack: mount ${in} failed"
+  sudo mksquashfs "${mnt}" "${out}" -noappend -no-recovery \
+      -comp xz -b 1M -Xbcj x86 -xattrs \
+    || { sudo umount "${mnt}"; die "repack: mksquashfs ${in} failed"; }
+  sudo umount "${mnt}" || die "repack: umount ${mnt}"
+  rmdir "${mnt}"
+
+  # mksquashfs wrote the output as root; hand it back so doins/newins can read it.
+  sudo chown "$(id -u):$(id -g)" "${out}" || die "repack: chown ${out}"
+  mv -f "${out}" "${in}" || die "repack: replace ${in}"
+  einfo "repacked ${in} to xz ($(du -h "${in}" | cut -f1))"
+}
+
+src_compile() {
+  # amd64 rootfs is space-constrained (new GPU drivers/firmware); recompress the
+  # container squashfs images from their shipped zstd to xz to reclaim space.
+  # Both ARM-on-x86 translator images are repacked even though only the
+  # USE-selected one is installed, so either selection ships as xz.
+  # arm64/apple boards ship separately and are left untouched.
+  use amd64 || return 0
+
+  fydroid_repack_xz system.raw.img
+  fydroid_repack_xz vendor.raw.img
+  [[ -f ndk_translation.squashfs ]] && fydroid_repack_xz ndk_translation.squashfs
+  [[ -f houdini.squashfs ]] && fydroid_repack_xz houdini.squashfs
 }
 
 src_install() {
