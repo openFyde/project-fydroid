@@ -14,14 +14,8 @@ SLOT="0"
 KEYWORDS="arm64 amd64"
 # houdini / ndk_translation: which ARM-on-x86 translator this (amd64) board ships.
 # Set per board profile (houdini=Intel, ndk_translation=AMD); mutually exclusive.
+
 IUSE="video_cards_rockchip video_cards_vmware houdini ndk_translation"
-
-REQUIRED_USE="
-  arm64? (
-    || ( video_cards_rockchip video_cards_vmware )
-  )
-"
-
 
 RDEPEND="chromeos-base/arc-user-env"
 
@@ -41,7 +35,7 @@ AMD64_URI="${FYDEBASE_URI}/${PN}-amd64-${PV}.tar.gz"
 SRC_URI="
   arm64? (
     video_cards_vmware? ( ${APPLEVM_URI} )
-    video_cards_rockchip? ( ${RK3588_URI} )
+    !video_cards_vmware? ( ${RK3588_URI} )
   )
   amd64? ( ${AMD64_URI} )
 "
@@ -108,10 +102,10 @@ src_install() {
   local board
   if use amd64; then
     board="amd64"
-  elif use arm64 && use video_cards_rockchip; then
-    board="arm64"
   elif use arm64 && use video_cards_vmware; then
     board="apple"
+  elif use arm64; then
+    board="arm64"
   else
     die "android-container-rvc: cannot determine board from ARCH/video_cards USE flags"
   fi
