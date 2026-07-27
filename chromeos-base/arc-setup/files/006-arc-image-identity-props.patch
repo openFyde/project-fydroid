@@ -1,0 +1,139 @@
+fydroid: pass real image identity props through the host-generated masks.
+
+The container's /system/build.prop and /vendor/build.prop are bind-mounted
+over by files expanded from the static arc-user-env snapshot, so getprop and
+Settings > About report the snapshot's build IDs, not the installed image's
+(a month stale on the iris DUT when this was written). Sync three identity
+keys (ro.build.display.id, ro.{system,vendor}.build.version.incremental)
+from the mounted images during expansion; rewrite in place since init
+ignores a second assignment to a ro.* key. Fingerprints stay
+snapshot-governed. The .conf hunk binds the image mounts into the expansion
+minijail: minimalistic-mountns binds / without MS_REC, so loop mounts are
+otherwise invisible there.
+
+Index: setup/arc_property_util.cc
+===================================================================
+--- setup.orig/arc_property_util.cc
++++ setup/arc_property_util.cc
+@@ -443,6 +443,81 @@
+   return true;
+ }
+ 
++// fydroid: pass real identity props from the mounted container images into
++// the host-generated files that mask them. The static snapshot shipped by
++// arc-user-env lags the installed image (especially after live image
++// deploys), and system/vendor are separate images deployed independently, so
++// each host file syncs its keys from its own image file. The lines are
++// rewritten in place because init ignores a second assignment to a ro.* key;
++// a key the snapshot lacks is appended instead. Everything else, notably the
++// build fingerprints, stays snapshot-governed.
++struct ImagePropSource {
++  const char* host_file;   // basename under /usr/share/arc/properties
++  const char* image_file;  // the real file from the mounted image
++  const char* keys[3];     // nullptr-terminated
++};
++constexpr ImagePropSource kImagePropSources[] = {
++    {"build.prop",
++     "/opt/google/containers/android/rootfs/root/system/build.prop",
++     {"ro.build.display.id", "ro.system.build.version.incremental", nullptr}},
++    {"vendor_build.prop",
++     "/opt/google/containers/android/vendor/build.prop",
++     {"ro.vendor.build.version.incremental", nullptr, nullptr}},
++};
++
++void OverridePropsFromImage(const std::string& host_file_basename,
++                            std::string* expanded,
++                            std::string* modified) {
++  for (const auto& source : kImagePropSources) {
++    if (host_file_basename != source.host_file)
++      continue;
++    std::string image_content;
++    if (!base::ReadFileToString(base::FilePath(source.image_file),
++                                &image_content)) {
++      LOG(WARNING) << "Cannot read " << source.image_file
++                   << "; keeping snapshot values in " << host_file_basename;
++      return;
++    }
++    for (const char* key : source.keys) {
++      if (!key)
++        break;
++      const std::string prefix = std::string(key) + "=";
++      std::string real_value;
++      for (const auto& line : base::SplitStringPiece(
++               image_content, "\n", base::TRIM_WHITESPACE,
++               base::SPLIT_WANT_NONEMPTY)) {
++        if (base::StartsWith(line, prefix)) {
++          real_value = std::string(line.substr(prefix.size()));
++          break;
++        }
++      }
++      if (real_value.empty()) {
++        LOG(WARNING) << key << " not found in " << source.image_file;
++        continue;
++      }
++      const std::string new_line = prefix + real_value;
++      std::vector<std::string> lines = base::SplitString(
++          *expanded, "\n", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
++      bool replaced = false;
++      for (auto& line : lines) {
++        if (base::StartsWith(line, prefix)) {
++          line = new_line;
++          replaced = true;
++          break;
++        }
++      }
++      if (replaced) {
++        *expanded = base::JoinString(lines, "\n");
++      } else {
++        expanded->append(new_line + "\n");
++      }
++      modified->append(new_line + "\n");
++      LOG(INFO) << host_file_basename << ": " << new_line << " (from image)";
++    }
++    return;
++  }
++}
++
+ bool ExpandPropertyFile(const base::FilePath& input,
+                         const base::FilePath& output,
+                         const base::FilePath& modified_output,
+@@ -464,6 +539,9 @@
+     return false;
+   }
+ 
++  // fydroid: sync identity props from the mounted image (kImagePropSources).
++  OverridePropsFromImage(input.BaseName().value(), &expanded, &modified);
++
+   auto WriteFile = [](const base::FilePath& file, const std::string& data) {
+     if (!base::WriteFile(file, data)) {
+       PLOG(ERROR) << "Failed to write to " << file;
+Index: setup/init/arc-prepare-host-generated-dir.conf
+===================================================================
+--- setup.orig/init/arc-prepare-host-generated-dir.conf
++++ setup/init/arc-prepare-host-generated-dir.conf
+@@ -28,6 +28,17 @@
+       die "host_generated directory is not found"
+   fi
+ 
++  # fydroid: expose the mounted Android container images (read-only) so
++  # property expansion can pass real identity props through to the generated
++  # files (OverridePropsFromImage in arc_property_util.cc). The
++  # minimalistic-mountns profile binds / without MS_REC, so these loop
++  # mounts are otherwise empty directories inside the jail.
++  ARC_IMAGE_ARGS=""
++  if [ -d /opt/google/containers/android/rootfs/root/system ]; then
++    ARC_IMAGE_ARGS="-b /opt/google/containers/android/rootfs/root"
++    ARC_IMAGE_ARGS="${ARC_IMAGE_ARGS} -b /opt/google/containers/android/vendor"
++  fi
++
+   ARCVM_IMAGE_ARGS=""
+   if [ -d /opt/google/vms/android ]; then
+     ARCVM_IMAGE_ARGS="-b /opt/google/vms/android"
+@@ -49,6 +60,7 @@
+       -b /sys \
+       -b /run/dbus \
+       ${ARCVM_IMAGE_ARGS} \
++      ${ARC_IMAGE_ARGS} \
+       ${ARC_HOST_GENERATED_BIND_ARG} \
+       -- /usr/sbin/arc-prepare-host-generated-dir \
+            --log_tag=arc-prepare-host-generated-dir ||

@@ -19,6 +19,10 @@ cros_post_src_prepare_arcplus() {
   # and appends the GPU props (ro.hardware.vulkan, and AMD's zink GL override)
   # to build.prop before the container starts, instead of baking them in.
   eapply ${ARC_BASHRC_FILESDIR}/005-arc-runtime-graphics-props.patch
+  # Sync identity props (ro.build.display.id + system/vendor incremental) from
+  # the mounted container images into the host-generated masks, so About and
+  # getprop report the installed image, not the arc-user-env snapshot.
+  eapply ${ARC_BASHRC_FILESDIR}/006-arc-image-identity-props.patch
   use arc_low_profile && eapply ${FILESDIR}/lowram_profile.patch
 }
 
