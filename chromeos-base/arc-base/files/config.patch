@@ -21,7 +21,7 @@ index 08f97413dc..cf11e902d9 100644
        ]
      },
      {
-@@ -697,6 +698,33 @@
+@@ -697,6 +698,51 @@
          "uid": 0,
          "gid": 0
        },
@@ -45,6 +45,24 @@ index 08f97413dc..cf11e902d9 100644
 +      },
 +      {
 +        "path": "/dev/dma_heap/cma",
++        "type": "c",
++        "dynamicMajor": true,
++        "dynamicMinor": true,
++        "fileMode": 438,
++        "uid": 0,
++        "gid": 0
++      },
++      {
++        "path": "/dev/dma_heap/linux,cma",
++        "type": "c",
++        "dynamicMajor": true,
++        "dynamicMinor": true,
++        "fileMode": 438,
++        "uid": 0,
++        "gid": 0
++      },
++      {
++        "path": "/dev/dma_heap/reserved",
 +        "type": "c",
 +        "dynamicMajor": true,
 +        "dynamicMinor": true,
