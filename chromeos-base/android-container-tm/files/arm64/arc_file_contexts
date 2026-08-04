@@ -896,6 +896,7 @@
 /sys/kernel/debug/sync/sw_sync  u:object_r:debugfs_sw_sync:s0
 /var/run/arc/debugfs/sync/sw_sync u:object_r:debugfs_sw_sync:s0
 /system/bin/fydroid_surfaceflinger  u:object_r:surfaceflinger_exec:s0
+/vendor/bin/hw/android\.hardware\.drm-service\.widevine                       u:object_r:hal_drm_widevine_exec:s0
 /vendor/bin/hw/vendor\.google_arc\.arcbridge@1\.0-service    u:object_r:arc_bridge_exec:s0
 /vendor/bin/hw/android\.hardware\.media\.c2@1\.0-service-mojo             u:object_r:mediacodec_exec:s0
 /vendor/bin/hw/vendor\.google_arc\.arcvideobridge@1\.0-service    u:object_r:mediacodec_exec:s0
