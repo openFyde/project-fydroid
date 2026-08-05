@@ -1,0 +1,66 @@
+# fydroid: bind per-board ARC codec configuration over the container's
+# /vendor/etc/media_codecs*.xml.
+#
+# The ARC++ /vendor is a prebuilt squashfs (chromeos-base/android-container-tm
+# installs vendor.raw.img verbatim), and this board has no board_specific_setup
+# that repacks it, so the usual ${ARC_VENDOR_DIR} staging route never reaches
+# the container. Bind-mounting host files over the three codec XMLs is the same
+# mechanism already used for the *.prop files further down this array.
+#
+# Source files come from chromeos-base/arc-codec-<board>, which installs them to
+# /usr/share/arc/media_codec/. Boards without such a package do not get the
+# mounts -- run_oci fails a bind whose source is missing, so a board that opts
+# in must ship all three files.
+#
+# Placed immediately after /vendor and /vendor/nb: the destinations live inside
+# /vendor, so that mount has to be established first.
+#
+# Why this matters on rpi5: the stock list advertises c2.mojo-legacy avc/vp8/vp9
+# decoders, but the BCM2712 exposes only a stateless HEVC decoder
+# (/dev/video-dec0, S265 in / NC12 out). Android routes an AVC or VP9 request
+# over the mojo bridge to Chrome, VideoDecoderPipeline::Initialize() rejects the
+# config against the V4L2-enumerated list, and the GPU process later crashes
+# dereferencing the null decoder_ in ResetTask(). Advertising only what the
+# hardware has sends those streams to the AOSP software decoders instead.
+--- a/arc/container/bundle/rvc/config.json
++++ b/arc/container/bundle/rvc/config.json
+@@ -225,6 +225,39 @@
+       ]
+     },
+     {
++      "destination": "/vendor/etc/media_codecs.xml",
++      "type": "bind",
++      "source": "/usr/share/arc/media_codec/media_codecs.xml",
++      "options": [
++        "rslave",
++        "bind",
++        "ro",
++        "nodev"
++      ]
++    },
++    {
++      "destination": "/vendor/etc/media_codecs_c2.xml",
++      "type": "bind",
++      "source": "/usr/share/arc/media_codec/media_codecs_c2.xml",
++      "options": [
++        "rslave",
++        "bind",
++        "ro",
++        "nodev"
++      ]
++    },
++    {
++      "destination": "/vendor/etc/media_codecs_performance_c2.xml",
++      "type": "bind",
++      "source": "/usr/share/arc/media_codec/media_codecs_performance_c2.xml",
++      "options": [
++        "rslave",
++        "bind",
++        "ro",
++        "nodev"
++      ]
++    },
++    {
+       "destination": "/apex",
+       "type": "tmpfs",
+       "source": "tmpfs",

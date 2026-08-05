@@ -16,4 +16,13 @@ cros_pre_src_prepare_patches() {
   # container at /vendor/nb. arc-setup's pre-chroot hook binds the guest ARM ISA
   # dirs from it. See device/fydeos/docs/native-bridge-dual-squashfs.md.
   eapply  ${ARC_BASHRC_FILESDIR}/004-add-native-bridge-mount.patch || die
+  # Bind the board's own media_codecs*.xml over the ones baked into the prebuilt
+  # vendor.raw.img. Opt-in per board via ARC_BOARD_MEDIA_CODEC in the board's
+  # profiles/base/make.defaults, because run_oci fails a bind whose source is
+  # missing: only boards shipping chromeos-base/arc-codec-<board> (which installs
+  # all three files to /usr/share/arc/media_codec/) may set it. Applied last so
+  # it patches the final state of the mounts array.
+  if [[ -n "${ARC_BOARD_MEDIA_CODEC}" ]]; then
+    eapply "${ARC_BASHRC_FILESDIR}/005-add-media-codec-mounts.patch" || die
+  fi
 }
