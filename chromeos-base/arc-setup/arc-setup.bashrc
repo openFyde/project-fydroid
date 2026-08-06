@@ -18,6 +18,8 @@ cros_post_src_prepare_arcplus() {
   # boards, so arc-prepare-host-generated-dir detects the primary GPU (boot_vga)
   # and appends the GPU props (ro.hardware.vulkan, and AMD's zink GL override)
   # to build.prop before the container starts, instead of baking them in.
+  # Intel's anv-vs-hasvk-vs-none Vulkan split is also decided there from the
+  # PCI device id (frozen Gen4-8 id tables from mesa's pci_ids headers).
   eapply ${ARC_BASHRC_FILESDIR}/005-arc-runtime-graphics-props.patch
   # Sync identity props (ro.build.display.id + system/vendor incremental) from
   # the mounted container images into the host-generated masks, so About and
@@ -47,14 +49,9 @@ cros_post_src_install_arcplus() {
     fi
     doexe ${ARC_BASHRC_FILESDIR}/umount_arc_root.sh
   fi
-
-  # Old-Intel (Gen4-7) boards: signal the runtime GPU detector (arc-setup patch
-  # 005) to emit ro.hardware.vulkan=intel_hasvk instead of anv. video_cards_i965
-  # is a VIDEO_CARDS_EXPAND flag and not in platform2's gn _IUSE, so this is a
-  # marker file read at container setup rather than a compile-time define.
-  if use video_cards_i965; then
-    insinto /usr/share/arc-setup
-    : > "${T}/intel_hasvk"
-    doins "${T}/intel_hasvk"
-  fi
+  # NOTE: the /usr/share/arc-setup/intel_hasvk marker formerly installed here
+  # (from USE=video_cards_i965) is gone: it pinned EVERY device of an image to
+  # hasvk, wrong on Gen9+ for images spanning several Intel generations (slim
+  # carries i965 in VIDEO_CARDS for Gen4-7 support). Patch 005 now classifies
+  # anv/hasvk/none at runtime from the primary GPU's PCI device id.
 }
