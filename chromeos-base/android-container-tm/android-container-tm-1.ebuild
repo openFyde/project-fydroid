@@ -15,7 +15,7 @@ KEYWORDS="arm64 amd64"
 # houdini / ndk_translation: which ARM-on-x86 translator this (amd64) board ships.
 # Set per board profile (houdini=Intel, ndk_translation=AMD); mutually exclusive.
 
-IUSE="video_cards_rockchip video_cards_vmware houdini ndk_translation"
+IUSE="video_cards_rockchip video_cards_vmware houdini ndk_translation fydroid-rt_armv8"
 
 RDEPEND="chromeos-base/arc-user-env"
 
@@ -31,11 +31,15 @@ FYDEBASE_URI="ftp://ftp:ftp@ftp.fydeos.xyz/${PN}"
 APPLEVM_URI="${FYDEBASE_URI}/${PN}-applevm-${PV}.tar.gz"
 RK3588_URI="${FYDEBASE_URI}/${PN}-rk3588-${PV}.tar.gz"
 AMD64_URI="${FYDEBASE_URI}/${PN}-amd64-${PV}.tar.gz"
+ARMV8_URI="${FYDEBASE_URI}/${PN}-armv8-${PV}.tar.gz"
 
 SRC_URI="
   arm64? (
     video_cards_vmware? ( ${APPLEVM_URI} )
-    !video_cards_vmware? ( ${RK3588_URI} )
+    !video_cards_vmware? (
+      fydroid-rt_armv8?  ( ${ARMV8_URI}  )
+      !fydroid-rt_armv8? ( ${RK3588_URI} )
+    )
   )
   amd64? ( ${AMD64_URI} )
 "

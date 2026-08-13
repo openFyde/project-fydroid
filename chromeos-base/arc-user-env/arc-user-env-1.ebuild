@@ -21,6 +21,7 @@ IUSE="
     arc-vulkan-ui
     android-container-rvc
     android-container-tm
+    fydroid-rt_armv8
     "
 
 REQUIRED_USE="
@@ -49,6 +50,8 @@ get_source_dir() {
       source_dir="${source_dir}/fydetab"
     elif use video_cards_vmware; then
       source_dir="${source_dir}/arm64_vmware"
+    elif use fydroid-rt_armv8; then
+      source_dir="${source_dir}/armv8"
     else
       source_dir="${source_dir}/arm64"
     fi
