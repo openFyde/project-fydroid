@@ -1,0 +1,27 @@
+Index: src/ash/bubble/bubble_utils.cc
+===================================================================
+--- src.orig/ash/bubble/bubble_utils.cc
++++ src/ash/bubble/bubble_utils.cc
+@@ -56,6 +56,22 @@ bool ShouldCloseBubbleForEvent(const ui:
+   if (keyboard_container->Contains(target))
+     return false;
+ 
++  // fydeos: the same, for an Android IME. Its surface is an exo window parented
++  // to kShellWindowId_ArcVirtualKeyboardContainer (RootWindowController creates
++  // it separately), which the check above does not cover — so every tap on the
++  // keys read as a press outside the bubble and dismissed it. Typing into the
++  // bubble launcher's search box closed the launcher on the first keystroke.
++  //
++  // Upstream never hits this: ChromeOS allows Android IMEs only in tablet mode,
++  // where the launcher is full-screen rather than a bubble, so an ARC IME and a
++  // bubble cannot coexist. fydeos reports is_allowed_in_clamshell_mode = true
++  // (ArcInputMethodManagerService, container side) so Gboard can be the system
++  // IME in every posture, which is what brings the two together.
++  aura::Window* arc_keyboard_container =
++      root_controller->GetContainer(kShellWindowId_ArcVirtualKeyboardContainer);
++  if (arc_keyboard_container && arc_keyboard_container->Contains(target))
++    return false;
++
+   // Touch text selection controls should not close bubbles.
+   // https://crbug.com/1165938
+   aura::Window* settings_bubble_container =
