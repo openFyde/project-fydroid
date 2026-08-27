@@ -5,7 +5,14 @@
 CONTAINERS=/opt/google/containers/android
 ROOT_IMG=${CONTAINERS}/system.raw.img
 VENDOR_IMG=${CONTAINERS}/vendor.raw.img
+# ARM-on-x86 translator image. A physical amd64 board installs exactly one, under
+# the neutral name native_bridge.squashfs (picked at build time by the houdini /
+# ndk_translation USE flag). vmware installs both under their own names instead,
+# because one image boots on Intel and AMD hosts alike; pick_native_bridge_img
+# chooses between them from the running CPU.
 NB_IMG=${CONTAINERS}/native_bridge.squashfs
+NDK_IMG=${CONTAINERS}/ndk_translation.squashfs
+HOUDINI_IMG=${CONTAINERS}/houdini.squashfs
 ROOT_MNT=${CONTAINERS}/rootfs/root
 VENDOR_MNT=${CONTAINERS}/vendor
 # Standalone mount point for the native-bridge squashfs. It must NOT live under
@@ -145,20 +152,46 @@ mount_img() {
   mount -B ${lower}_rw $tar_mnt || die "Cannot bind mount ${lower}_rw to $tar_mnt"
 }
 
-# Dual ARM native bridge (houdini / ndk_translation): loop-mount the
-# CPU/USE-selected translator squashfs at the standalone NB_MNT. config.json then
-# BIND-mounts NB_MNT into the container at /vendor/nb. The loop mount must happen
-# here, not via a config.json loop entry: a config.json loop mount runs in the
-# outer namespace before /vendor is bound, so it lands on the empty system-image
-# /vendor stub and run_oci creates /vendor/nb as a placeholder file
-# ("Not a directory"). NB_MNT is deliberately outside VENDOR_MNT (see NB_MNT
-# comment). No-op on boards that ship no translator image.
+# Echo the translator squashfs to mount, or nothing if this board ships none.
+#
+# Boards that install both images (vmware) cannot have the translator chosen at
+# build time: the same image boots on whatever CPU the VM host happens to have,
+# and the two translators are not interchangeable -- houdini is Intel-only and
+# SIGTRAPs on AMD, while ndk_translation runs on both but is slower on Intel. So
+# decide here, from the CPU we actually booted on, before anything looks at the
+# mount. Anything that is not GenuineIntel gets ndk_translation: it is the one
+# that cannot crash, so it is also the right answer for an unknown vendor_id.
+pick_native_bridge_img() {
+  if [ -f "$NDK_IMG" ] && [ -f "$HOUDINI_IMG" ]; then
+    local vendor=$(awk -F': ' '/^vendor_id/ { print $2; exit }' /proc/cpuinfo)
+    if [ "$vendor" = "GenuineIntel" ]; then
+      echo "$HOUDINI_IMG"
+    else
+      echo "$NDK_IMG"
+    fi
+    return 0
+  fi
+  [ -f "$NB_IMG" ] && echo "$NB_IMG"
+  return 0
+}
+
+# ARM native bridge: loop-mount the selected translator squashfs at the
+# standalone NB_MNT. config.json then BIND-mounts NB_MNT into the container at
+# /vendor/nb. The loop mount must happen here, not via a config.json loop entry:
+# a config.json loop mount runs in the outer namespace before /vendor is bound,
+# so it lands on the empty system-image /vendor stub and run_oci creates
+# /vendor/nb as a placeholder file ("Not a directory"). NB_MNT is deliberately
+# outside VENDOR_MNT (see NB_MNT comment). No-op on boards that ship no
+# translator image. Runs before arc-setup, which reads back what got mounted here
+# to decide the native bridge type (IdentifyBinaryTranslationType).
 # See device/fydeos/docs/native-bridge-dual-squashfs.md.
 mount_native_bridge() {
-  [ -f "$NB_IMG" ] || return 0
+  local img=$(pick_native_bridge_img)
+  [ -n "$img" ] || return 0
   check_mnt "$NB_MNT" || return 0
   check_dir "$NB_MNT"
-  mount -o loop,ro,nodev "$NB_IMG" "$NB_MNT" || die "cannot mount $NB_IMG at $NB_MNT"
+  mount -o loop,ro,nodev "$img" "$NB_MNT" || die "cannot mount $img at $NB_MNT"
+  logger -t $job "native bridge: mounted $(basename $img) at $NB_MNT"
 }
 
 # Mount the cgroup v2 (unified) hierarchy for the container. libcontainer creates

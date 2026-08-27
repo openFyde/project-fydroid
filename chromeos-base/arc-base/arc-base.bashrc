@@ -11,10 +11,12 @@ cros_pre_src_prepare_patches() {
     eapply "${ARC_BASHRC_FILESDIR}/config-tm.patch" || die
   fi
   eapply  ${ARC_BASHRC_FILESDIR}/config.patch || die
-  # Dual native bridge: loop-mount the CPU/USE-selected translator squashfs
-  # (installed as /opt/google/containers/android/native_bridge.squashfs) into the
-  # container at /vendor/nb. arc-setup's pre-chroot hook binds the guest ARM ISA
-  # dirs from it. See device/fydeos/docs/native-bridge-dual-squashfs.md.
+  # Dual native bridge: bind the translator squashfs that mount_arc_root.sh
+  # loop-mounted at /opt/google/containers/android/nb into the container at
+  # /vendor/nb. Which image that is comes from the houdini / ndk_translation USE
+  # flag on a physical board, and from the host CPU on vmware (which installs
+  # both). arc-setup's pre-chroot hook binds the guest ARM ISA dirs from it.
+  # See device/fydeos/docs/native-bridge-dual-squashfs.md.
   eapply  ${ARC_BASHRC_FILESDIR}/004-add-native-bridge-mount.patch || die
   # Bind the board's own media_codecs*.xml over the ones baked into the prebuilt
   # vendor.raw.img. Opt-in per board via ARC_BOARD_MEDIA_CODEC in the board's

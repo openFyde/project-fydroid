@@ -14,6 +14,8 @@ SLOT="0"
 KEYWORDS="arm64 amd64"
 # houdini / ndk_translation: which ARM-on-x86 translator this (amd64) board ships.
 # Set per board profile (houdini=Intel, ndk_translation=AMD); mutually exclusive.
+# Ignored on amd64 video_cards_vmware, which ships both and chooses at boot from
+# the host CPU -- see the dual native bridge block in src_install().
 
 IUSE="video_cards_rockchip video_cards_vmware houdini ndk_translation fydroid-rt_armv8"
 
@@ -86,8 +88,8 @@ fydroid_repack_xz() {
 src_compile() {
   # amd64 rootfs is space-constrained (new GPU drivers/firmware); recompress the
   # container squashfs images from their shipped zstd to xz to reclaim space.
-  # Both ARM-on-x86 translator images are repacked even though only the
-  # USE-selected one is installed, so either selection ships as xz.
+  # Both ARM-on-x86 translator images are repacked -- a physical board installs
+  # only the USE-selected one, vmware ships both -- so every selection is xz.
   # arm64/apple boards ship separately and are left untouched.
   use amd64 || return 0
 
@@ -120,15 +122,26 @@ src_install() {
   doins system.raw.img vendor.raw.img
 
   # Dual native bridge (amd64 only): install the board's ARM-on-x86 translator
-  # squashfs as native_bridge.squashfs. arc-base's config.json loop-mounts it at
-  # the container's /vendor/nb and arc-setup's pre-chroot hook binds its guest ARM
-  # ISA dirs. Selection is by USE flag (houdini=Intel, ndk_translation=AMD; houdini
-  # SIGTRAPs on AMD). Both images are produced by the fydroid Android build
+  # squashfs. mount_arc_root.sh loop-mounts it at
+  # /opt/google/containers/android/nb, arc-base's config.json binds that into the
+  # container at /vendor/nb, and arc-setup's pre-chroot hook binds its guest ARM
+  # ISA dirs. Both images are produced by the fydroid Android build
   # (m nativebridgeimages) and shipped in the amd64 tarball. arm64/apple boards
   # run ARM natively and ship neither. See
   # device/fydeos/docs/native-bridge-dual-squashfs.md.
+  #
+  # houdini and ndk_translation are mutually exclusive USE flags (houdini=Intel,
+  # ndk_translation=AMD; houdini SIGTRAPs on AMD), so a physical board picks one
+  # here and installs it under the single name native_bridge.squashfs.
+  #
+  # VMware is the exception: one image runs on whatever CPU the host happens to
+  # have, so the choice cannot be made at build time. Install BOTH images under
+  # their own names and no native_bridge.squashfs at all -- mount_arc_root.sh
+  # picks between them from /proc/cpuinfo's vendor_id at boot.
   if use amd64; then
-    if use ndk_translation; then
+    if use video_cards_vmware; then
+      doins ndk_translation.squashfs houdini.squashfs
+    elif use ndk_translation; then
       newins ndk_translation.squashfs native_bridge.squashfs
     elif use houdini; then
       newins houdini.squashfs native_bridge.squashfs

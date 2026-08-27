@@ -2,7 +2,7 @@ Index: setup/arc_setup.cc
 ===================================================================
 --- setup.orig/arc_setup.cc
 +++ setup/arc_setup.cc
-@@ -865,8 +865,17 @@
+@@ -863,11 +863,39 @@
    bool is_houdini_available = kUseHoudini || kUseHoudini64;
    bool is_ndk_translation_available = kUseNdkTranslation;
  
@@ -22,6 +22,28 @@ Index: setup/arc_setup.cc
      // Allow developers to use custom android build
      // without ndk-translation in it.
      is_ndk_translation_available = false;
+   }
+ 
++  // fydroid dual-translator boards (vmware) install BOTH translator squashfs
++  // images and let mount_arc_root.sh loop-mount the one matching the CPU we
++  // booted on: the same image runs on Intel and AMD VM hosts, and houdini
++  // SIGTRAPs on AMD. The mount is therefore the only authority on which
++  // translator is really present, and it outranks the build-time USE flags
++  // (vmware builds with USE=houdini yet may end up running ndk_translation).
++  // houdini keeps its guest ISA dirs under vendor/, ndk_translation under
++  // system/. This works for both callers: OnPreChroot() calls us before it
++  // enters the container mount namespace, so the host path is visible there
++  // too. Keep in sync with NB_MNT in mount_arc_root.sh and the /vendor/nb bind
++  // source in arc-base's config.json.
++  const base::FilePath nb_mount("/opt/google/containers/android/nb");
++  if (base::DirectoryExists(nb_mount.Append("vendor/lib/arm"))) {
++    return ArcBinaryTranslationType::HOUDINI;
++  }
++  if (base::DirectoryExists(nb_mount.Append("system/lib/arm"))) {
++    return ArcBinaryTranslationType::NDK_TRANSLATION;
++  }
++
+   if (!is_houdini_available && !is_ndk_translation_available) {
 @@ -2313,33 +2322,43 @@
  void ArcSetup::BindMountInContainerNamespaceOnPreChroot(
      const base::FilePath& rootfs,
