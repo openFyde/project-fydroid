@@ -21,7 +21,7 @@ Index: setup/arc_property_util.cc
  };
  
  // The path in the chromeos-config database where Android properties will be
-@@ -172,6 +177,121 @@ bool IsForwardDeclaration(const std::str
+@@ -172,6 +177,135 @@ bool IsForwardDeclaration(const std::str
    return false;
  }
  
@@ -55,22 +55,27 @@ Index: setup/arc_property_util.cc
 +// in the ARC mesa build; nouveau GL is weak) on radv / nvk respectively.
 +void AppendGraphicsProperties(const base::FilePath& pci_devices_path,
 +                              std::string* dest) {
-+  constexpr uint32_t kVgaDeviceClass = 0x030000;
++  // PCI base class 0x03 = display controllers. Subclass 0x00 is VGA-compatible
++  // (real HW and VMware svga report class 0x030000), 0x02 is a 3D controller, and
++  // 0x80 is "other" -- virtio-gpu reports 0x038000 and never claims the VGA
++  // subclass. Match on the base class, not the full VGA class, so paravirtual
++  // GPUs (QEMU/virtio) are detected too, not only VGA devices.
++  constexpr uint32_t kDisplayBaseClass = 0x03;
 +  constexpr char kIntelHasvkMarker[] = "/usr/share/arc-setup/intel_hasvk";
 +  base::FileEnumerator devices(pci_devices_path, /*recursive=*/false,
 +                               base::FileEnumerator::DIRECTORIES);
-+  std::optional<uint32_t> primary_vendor;    // GPU marked boot_vga=1.
-+  std::optional<uint32_t> first_vga_vendor;  // Fallback: first VGA-class device.
++  std::optional<uint32_t> primary_vendor;        // GPU marked boot_vga=1.
++  std::optional<uint32_t> first_display_vendor;  // Fallback: first display GPU.
 +  for (base::FilePath dev = devices.Next(); !dev.empty();
 +       dev = devices.Next()) {
 +    const std::optional<uint32_t> device_class =
 +        ReadPciSysfsU32(dev.Append("class"));
-+    if (!device_class || device_class.value() != kVgaDeviceClass) {
++    if (!device_class || (device_class.value() >> 16) != kDisplayBaseClass) {
 +      continue;
 +    }
 +    const std::optional<uint32_t> vendor = ReadPciSysfsU32(dev.Append("vendor"));
-+    if (vendor && !first_vga_vendor) {
-+      first_vga_vendor = vendor;
++    if (vendor && !first_display_vendor) {
++      first_display_vendor = vendor;
 +    }
 +    const std::optional<uint32_t> boot_vga =
 +        ReadPciSysfsU32(dev.Append("boot_vga"));
@@ -79,12 +84,14 @@ Index: setup/arc_property_util.cc
 +      break;
 +    }
 +  }
-+  // Prefer the boot_vga=1 GPU, but some firmware (seen on AMD Renoir) marks no
-+  // VGA device as boot_vga, so fall back to the first/only VGA-class device.
++  // Prefer the boot_vga=1 GPU, but some firmware (seen on AMD Renoir) and every
++  // paravirtual GPU (virtio-gpu) mark no device as boot_vga, so fall back to the
++  // first/only display-class device.
 +  const std::optional<uint32_t> vendor_id =
-+      primary_vendor ? primary_vendor : first_vga_vendor;
++      primary_vendor ? primary_vendor : first_display_vendor;
 +  if (!vendor_id) {
-+    LOG(WARNING) << "arc: no VGA GPU found; leaving ARC graphics properties unset";
++    LOG(WARNING) << "arc: no display GPU found; leaving ARC graphics "
++                    "properties unset";
 +    return;
 +  }
 +  switch (vendor_id.value()) {
@@ -106,31 +113,38 @@ Index: setup/arc_property_util.cc
 +      *dest += "mesa.loader.driver.override=zink\n";
 +      *dest += "mesa.libgl.kopper.disable=1\n";
 +      break;
++    case 0x1af4:  // virtio-gpu (a QEMU/virtio guest). The same "apple" image run
++                  // under QEMU on an Apple Silicon host lands here: virgl in the
++                  // guest forwards GL to the host's ANGLE-on-Metal. Falls through
++                  // -- same host-side-copy texture model as VMware, same fix.
 +    case 0x15ad:  // VMware SVGA II (a VMware/Fusion guest)
 +      // Put SurfaceFlinger on the GLES RenderEngine instead of AOSP 13's
-+      // default Skia one. Mesa's svga driver rejects EGL dmabuf import for YUV
-+      // formats, and Skia has no fallback for that: it caches one texture per
-+      // GraphicBuffer, and on this driver that texture is a host-side copy made
-+      // when the image is created and never re-read afterwards. Software video
-+      // decode recycles a fixed pool of buffers, so past the first pass every
-+      // frame sampled a stale snapshot -- playback looped over its opening
-+      // frames with a period equal to the pool depth, while every counter in the
-+      // stack reported healthy. GLESRenderEngine carries the fydroid YV12/NV12
-+      // cluster written for exactly this driver: it probes the dmabuf paths,
-+      // gets EGL_BAD_ALLOC, and falls back to locking the buffer and uploading
-+      // each plane every frame, which cannot go stale.
++      // default Skia one. On these virtualised GPUs the GraphicBuffer that Skia
++      // samples is a host-side copy made when the image is created and never
++      // re-read afterwards (Mesa's svga driver additionally rejects EGL dmabuf
++      // import for YUV formats; virtio-gpu forwards through virgl/ANGLE). Skia
++      // has no fallback for that: it caches one texture per GraphicBuffer.
++      // Software video decode recycles a fixed pool of buffers, so past the
++      // first pass every frame sampled a stale snapshot -- playback
++      // looped/garbled over its opening frames with a period equal to the pool
++      // depth, while every counter in the stack reported healthy.
++      // GLESRenderEngine carries the fydroid YV12/NV12 cluster written for
++      // exactly this: it locks the buffer and uploads each plane every frame (on
++      // svga after the dmabuf import path returns EGL_BAD_ALLOC), which cannot go
++      // stale.
 +      //
-+      // Measured by checksumming SurfaceFlinger's composed output over a 10s
-+      // 1080p30 clip: 309 frames, 18 distinct under Skia (period exactly 16, the
-+      // BufferQueue depth) against 302 distinct under GLES. GLES is also the
-+      // cheaper of the two here -- 0.96s vs 1.5s of SF CPU per 8s of playback --
-+      // because Skia's own overhead outweighs the CPU upload once the GPU is
-+      // virtualised. Verified on arm64 (.126) and amd64 (.175) guests.
++      // Measured on VMware by checksumming SurfaceFlinger's composed output over
++      // a 10s 1080p30 clip: 309 frames, 18 distinct under Skia (period exactly
++      // 16, the BufferQueue depth) against 302 distinct under GLES. GLES is also
++      // the cheaper of the two here -- 0.96s vs 1.5s of SF CPU per 8s of
++      // playback -- because Skia's own overhead outweighs the CPU upload once the
++      // GPU is virtualised. Verified on the VMware guests (.126 arm64, .175
++      // amd64) and the virtio-gpu/QEMU guest (.232 arm64).
 +      //
 +      // Chosen at runtime rather than baked into build.prop because one amd64
 +      // image also serves real Intel and AMD hardware, where Skia is the right
-+      // default. No Vulkan HAL is set: the guest exposes no Vulkan device, and
-+      // GL auto-detects svga from the PCI id.
++      // default. No Vulkan HAL is set: these guests expose no Vulkan device, and
++      // GL auto-detects the driver (svga / virgl) from the PCI id.
 +      *dest += "debug.renderengine.backend=gles\n";
 +      break;
 +    default:
@@ -143,7 +157,7 @@ Index: setup/arc_property_util.cc
  bool ExpandPropertyContents(const std::string& content,
                              brillo::CrosConfigInterface* config,
                              scoped_refptr<::dbus::Bus> bus,
-@@ -336,6 +456,13 @@ bool ExpandPropertyContents(const std::s
+@@ -336,6 +470,13 @@ bool ExpandPropertyContents(const std::s
        new_properties += extra_properties;
        modified_properties += extra_properties;
        break;
@@ -157,7 +171,7 @@ Index: setup/arc_property_util.cc
    }
  
    *expanded_content = new_properties;
-@@ -744,7 +871,7 @@ bool ExpandPropertyFiles(const base::Fil
+@@ -744,7 +885,7 @@ bool ExpandPropertyFiles(const base::Fil
         // PropertyLoadBootDefaults() tries to open it.
         {std::tuple<const char*, bool, ExtraProps>{"default.prop", true,
                                                    ExtraProps::kNone},
