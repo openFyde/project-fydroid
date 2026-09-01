@@ -2,4 +2,4 @@ DIST android-container-tm-rk3588-144.0.0.0.tar.gz 478824712 MD5 3bc2a67f6cd1c1e8
 DIST android-container-tm-rk3588-150.0.0.0.tar.gz 492920076 MD5 b61938120eefe05f149a6341a59cccf2
 DIST android-container-tm-amd64-150.0.0.0.tar.gz 606877793 MD5 54b38b8a5f9b44dccee3eda9c5af8300
 DIST android-container-tm-armv8-150.0.0.0.tar.gz 488033773 MD5 1a06def9c5ff8a12db25e77d256aafda
-DIST android-container-tm-applevm-150.0.0.0.tar.gz 420396893 MD5 31560bd18bded00ca3c7e2a45606c130
+DIST android-container-tm-applevm-150.0.0.0.tar.gz 420395229 MD5 50fb9d0e44461f3e4393cc3ed0aee370
