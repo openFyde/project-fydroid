@@ -70,6 +70,19 @@ fydroid_repack_xz() {
   local out="${in}.xz-repack"
   local mnt="${T}/repack.$$"
 
+  # Skip images the AOSP build already shipped as xz. The repack is a mount +
+  # full re-squash of a ~470 MB image and is pure cost when the compression is
+  # already what we want; it is also not idempotent in any useful sense, since
+  # re-squashing an xz image just reproduces it. unsquashfs -s reads the
+  # superblock only, so this is a cheap check.
+  local comp
+  comp=$(unsquashfs -s "${in}" 2>/dev/null | awk '/^Compression/ {print $2}')
+  if [[ "${comp}" == "xz" ]]; then
+    einfo "skipping ${in}: already xz ($(du -h "${in}" | cut -f1))"
+    return 0
+  fi
+  einfo "repacking ${in} from ${comp:-unknown} to xz"
+
   mkdir -p "${mnt}" || die "repack: mkdir ${mnt}"
   sudo mount -t squashfs -o loop,ro "${in}" "${mnt}" \
     || die "repack: mount ${in} failed"
