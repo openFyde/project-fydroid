@@ -2,18 +2,29 @@ Index: src/chrome/browser/ash/app_list/arc/arc_app_utils.cc
 ===================================================================
 --- src.orig/chrome/browser/ash/app_list/arc/arc_app_utils.cc
 +++ src/chrome/browser/ash/app_list/arc/arc_app_utils.cc
-@@ -105,6 +105,9 @@
+@@ -105,14 +105,29 @@
  // ---***FYDEOS BEGIN***---
  const char kFydeOSWMPFAppId[] = "nglolffhmcmoldfapiinhaiagibhpkoe";
  const char kFydeOSWMPFHelperAppId[] = "nnchigminpdegkbaepjbncddkacfhlpm";
 +constexpr char kARCGMSStubAppId[] = "kbmapcbnnbpmogcbggemdcpbcianlcci"; //checkin service
 +constexpr char kFydeOSAppServiceAppId[] = "ejlppopfnkidffnpmeabjippjdmeafob";
 +constexpr char kFydeOSPolicyManagerAppId[] = "hloijnhcgnjjfogkoompaffkhkikgolm";
++// GMS pay deep-link aliases. They carry a VIEW filter with a MIME type, so the
++// container publishes them as file handlers, but they are not launcher apps.
++// GMS enables them remotely, so hide them by id.
++constexpr char kGmsWalletableResourceAppId[] = "dahjgnnfipbimgknffgjigdchejdckle";
++constexpr char kGmsWalletableBarcodeAppId[] = "mlmealphlephnpmmdgdfffjjbnoebepc";
++constexpr char kGmsSavePkPassAppId[] = "cbbomkhldebgmndbfapcmekdhfdngpea";
++// Velvet's two launcher activities duplicate the ChromeOS launcher's search.
++constexpr char kVelvetSearchAppId[] = "mokahcaneedikjbelgkhpcalpncpcjjf";
++constexpr char kVelvetVoiceSearchAppId[] = "lelcpinnjjamlojiopdnlmnhodefcjpn";
  // ---***FYDEOS END***---
  
  constexpr char const* kAppIdsHiddenInLauncher[] = {
-@@ -112,7 +115,8 @@
+     // ---***FYDEOS BEGIN***---
      kFydeOSWMPFAppId, kFydeOSWMPFHelperAppId,
++    kGmsWalletableResourceAppId, kGmsWalletableBarcodeAppId,
++    kGmsSavePkPassAppId, kVelvetSearchAppId, kVelvetVoiceSearchAppId,
      // ---***FYDEOS END***---
      kAndroidClockAppId,    kSettingsAppId,  kAndroidFilesAppId,
 -    kAndroidContactsAppId, kPlayGamesAppId, kPackageInstallerAppId};
