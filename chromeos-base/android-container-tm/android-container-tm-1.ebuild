@@ -17,7 +17,7 @@ KEYWORDS="arm64 amd64"
 # Ignored on amd64 video_cards_vmware, which ships both and chooses at boot from
 # the host CPU -- see the dual native bridge block in src_install().
 
-IUSE="video_cards_rockchip video_cards_vmware houdini ndk_translation fydroid-rt_armv8"
+IUSE="video_cards_rockchip video_cards_vmware houdini ndk_translation fydroid-rt_armv8 repack-xz"
 
 RDEPEND="chromeos-base/arc-user-env"
 
@@ -104,7 +104,7 @@ src_compile() {
   # Both ARM-on-x86 translator images are repacked -- a physical board installs
   # only the USE-selected one, vmware ships both -- so every selection is xz.
   # arm64/apple boards ship separately and are left untouched.
-  use amd64 || return 0
+  use repack-xz || return 0
 
   fydroid_repack_xz system.raw.img
   fydroid_repack_xz vendor.raw.img

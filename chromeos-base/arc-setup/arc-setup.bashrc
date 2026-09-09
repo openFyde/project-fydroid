@@ -25,6 +25,16 @@ cros_post_src_prepare_arcplus() {
   # the mounted container images into the host-generated masks, so About and
   # getprop report the installed image, not the arc-user-env snapshot.
   eapply ${ARC_BASHRC_FILESDIR}/006-arc-image-identity-props.patch
+  # Keep the dexopt cache across boots on AOSP 13. packages.xml is Android
+  # Binary XML, but the ABX reader was gated on USE_ARCVM, so the container
+  # parsed it as text and never found a fingerprint; and AOSP 12+ stores
+  # PackagePartitions.FINGERPRINT (a digest over the per-partition fingerprints)
+  # there, which is not comparable with ro.build.fingerprint and cannot be
+  # recomputed before the image is mounted. Either way every boot looked like
+  # the first boot after an update, so /data/dalvik-cache and every
+  # /data/app/*/oat were moved aside on each boot and no compiled code survived.
+  # OTA detection for the digest case is left to PackageManagerService.
+  eapply ${ARC_BASHRC_FILESDIR}/007-keep-dexopt-cache-on-aosp13.patch
   use arc_low_profile && eapply ${FILESDIR}/lowram_profile.patch
 }
 

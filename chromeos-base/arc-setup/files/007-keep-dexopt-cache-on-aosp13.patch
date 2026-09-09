@@ -1,0 +1,93 @@
+Index: setup/arc_setup.cc
+===================================================================
+--- setup.orig/arc_setup.cc
++++ setup/arc_setup.cc
+@@ -1919,6 +1919,27 @@ void ArcSetup::RemoveAndroidKmsgFifo() {
+   IGNORE_ERRORS(brillo::DeleteFile(arc_paths_->android_kmsg_fifo));
+ }
+ 
++namespace {
++
++// Returns true if |fingerprint|, as read from packages.xml, is an Android 12+
++// PackagePartitions.FINGERPRINT: the hex SHA-1 digest that
++// SystemProperties.digestOf() computes over ro.build.fingerprint and the
++// per-partition fingerprint properties. Android 11 and earlier stored
++// Build.FINGERPRINT there, which is a slash- and colon-separated build id and
++// is never 40 hex digits.
++bool IsPartitionFingerprintDigest(const std::string& fingerprint) {
++  constexpr size_t kSha1HexLength = 40;
++  if (fingerprint.size() != kSha1HexLength) {
++    return false;
++  }
++  return std::all_of(fingerprint.begin(), fingerprint.end(), [](char c) {
++    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
++           (c >= 'A' && c <= 'F');
++  });
++}
++
++}  // namespace
++
+ // Note: This function has to be in sync with Android's arc-boot-type-detector.
+ // arc-boot-type-detector's main() function is very similar to this.
+ void ArcSetup::GetBootTypeAndDataSdkVersion(
+@@ -1956,6 +1977,28 @@ void ArcSetup::GetBootTypeAndDataSdkVers
+     return;
+   }
+ 
++  // Android 12 and later store PackagePartitions.FINGERPRINT here -- a digest
++  // over ro.build.fingerprint and the per-partition fingerprints -- instead of
++  // Build.FINGERPRINT. It is not comparable with ro.build.fingerprint, and it
++  // cannot be recomputed here: the per-partition build.prop files it digests
++  // live inside the Android image, which is not mounted yet at this point of
++  // the boot. Comparing the two always "detects" an OTA, which moves
++  // /data/dalvik-cache and every /data/app/*/oat aside on every single boot, so
++  // no compiled code is ever kept. Treat it as a regular boot instead and leave
++  // OTA detection to PackageManagerService, which computes the very value it
++  // wrote and re-runs dexopt for the whole system when it differs (see
++  // DexOptHelper.performPackageDexOptUpgradeIfNeeded()).
++  if (IsPartitionFingerprintDigest(data_fingerprint)) {
++    LOG(INFO) << "Data carries an Android 12+ partition fingerprint digest ("
++              << data_fingerprint
++              << "). Treating this as a regular boot; PackageManagerService "
++              << "owns OTA detection.";
++    LOG(INFO) << "Data SDK version: " << data_sdk_version;
++    *out_boot_type = ArcBootType::REGULAR_BOOT;
++    *out_data_sdk_version = SdkVersionFromString(data_sdk_version);
++    return;
++  }
++
+   // If two fingerprints don't match, this is the first boot after OTA.
+   // Android's PackageManagerService.isUpgrade(), at least on M, N, and
+   // O releases, does exactly the same to detect OTA.
+Index: setup/xml/android_xml_util.cc
+===================================================================
+--- setup.orig/xml/android_xml_util.cc
++++ setup/xml/android_xml_util.cc
+@@ -48,17 +48,17 @@ bool GetFingerprintAndSdkVersionFromPack
+     const base::FilePath& packages_xml_path,
+     std::string* out_fingerprint,
+     std::string* out_sdk_version) {
+-  if (USE_ARCVM) {
+-    // Newer version Android uses binary XML format.
+-    if (GetFingerprintAndSdkVersionFromBinaryPackagesXml(
+-            packages_xml_path, out_fingerprint, out_sdk_version)) {
+-      return true;
+-    }
+-    // Failure may mean that the file is a text XML.
+-    // TODO(hashimoto): Remove this fallback after switching to binary XML.
+-    LOG(INFO) << "Failed to interpret the file as a binary XML. "
+-              << "Going to read the file as a text XML.";
++  // Android P and later write packages.xml in the Android Binary XML format,
++  // in the container exactly as in the VM. Gating this on USE_ARCVM left ARC++
++  // parsing an ABX file with the text reader, which cannot ever match, so every
++  // boot looked like the first boot after an update. Always try binary first.
++  if (GetFingerprintAndSdkVersionFromBinaryPackagesXml(
++          packages_xml_path, out_fingerprint, out_sdk_version)) {
++    return true;
+   }
++  // Failure may mean that the file is a text XML.
++  LOG(INFO) << "Failed to interpret the file as a binary XML. "
++            << "Going to read the file as a text XML.";
+   if (FindLine(packages_xml_path,
+                base::BindRepeating(&FindFingerprintAndSdkVersion,
+                                    out_fingerprint, out_sdk_version))) {
