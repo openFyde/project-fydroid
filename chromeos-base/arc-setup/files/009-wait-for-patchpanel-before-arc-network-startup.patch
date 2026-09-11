@@ -1,0 +1,52 @@
+Index: setup/arc_setup.cc
+===================================================================
+--- setup.orig/arc_setup.cc
++++ setup/arc_setup.cc
+@@ -227,6 +227,12 @@
+ // The maximum time to wait for /data/media setup.
+ constexpr base::TimeDelta kInstalldTimeout = base::Seconds(60);
+ 
++// The maximum time to wait for patchpanel to accept ArcStartup, and the delay
++// between attempts. The UpgradeArcContainer D-Bus call waits for boot-continue
++// to finish, with the default 25 s timeout, so keep the wait well below that.
++constexpr base::TimeDelta kPatchpanelStartupTimeout = base::Seconds(10);
++constexpr base::TimeDelta kPatchpanelRetryInterval = base::Milliseconds(500);
++
+ // Property name for fingerprint.
+ constexpr char kFingerprintProp[] = "ro.build.fingerprint";
+ 
+@@ -2334,9 +2340,32 @@
+ }
+ 
+ void ArcSetup::StartNetworking() {
+-  if (!patchpanel::Client::New()->NotifyArcStartup(
+-          config_.GetIntOrDie("CONTAINER_PID"))) {
++  // patchpanel starts with system-services, but boot-continue runs when the
++  // user session starts. With auto sign-in the session can get here before
++  // patchpanel owns its D-Bus name, and the container then has no network for
++  // the whole session. patchpanel answers ArcStartup even when its own setup
++  // fails, so a failed call means it is not up yet: retry until it is.
++  std::unique_ptr<patchpanel::Client> client = patchpanel::Client::New();
++  if (!client) {
+     LOG(ERROR) << "Failed to notify network service";
++    return;
++  }
++  const pid_t pid = config_.GetIntOrDie("CONTAINER_PID");
++  base::ElapsedTimer timer;
++  int attempts = 1;
++  while (!client->NotifyArcStartup(pid)) {
++    if (timer.Elapsed() >= kPatchpanelStartupTimeout) {
++      LOG(ERROR) << "Failed to notify network service after " << attempts
++                 << " attempts";
++      return;
++    }
++    base::PlatformThread::Sleep(kPatchpanelRetryInterval);
++    ++attempts;
++  }
++  if (attempts > 1) {
++    LOG(INFO) << "Notified network service after " << attempts
++              << " attempts in " << timer.Elapsed().InMillisecondsRoundedUp()
++              << "ms";
+   }
+ }
+ 

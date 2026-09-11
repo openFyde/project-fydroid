@@ -35,6 +35,12 @@ cros_post_src_prepare_arcplus() {
   # /data/app/*/oat were moved aside on each boot and no compiled code survived.
   # OTA detection for the digest case is left to PackageManagerService.
   eapply ${ARC_BASHRC_FILESDIR}/007-keep-dexopt-cache-on-aosp13.patch
+  # Wait for patchpanel before giving up on ARC networking. patchpanel starts
+  # with system-services, but boot-continue runs when the user session starts,
+  # so with auto sign-in the single ArcStartup call could reach D-Bus before
+  # patchpanel did, and the container then had no network for the whole
+  # session. Retry for up to 10 s instead.
+  eapply ${ARC_BASHRC_FILESDIR}/009-wait-for-patchpanel-before-arc-network-startup.patch
   use arc_low_profile && eapply ${FILESDIR}/lowram_profile.patch
 }
 
