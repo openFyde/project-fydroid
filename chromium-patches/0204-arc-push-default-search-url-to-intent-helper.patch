@@ -1,0 +1,194 @@
+Push Chrome's default search engine URL to ARC.
+
+fydroid's ArcIntentHelper hands web searches from Android apps
+(ACTION_WEB_SEARCH, GLOBAL_SEARCH) to Chrome. Android cannot read Chrome's
+default search engine, and no ARC mojo call runs a search: OnOpenUrl only
+navigates to URLs and drops plain text.
+
+ArcSettingsService now observes TemplateURLService and sends the settings
+broadcast org.chromium.arc.intent_helper.SET_DEFAULT_SEARCH_URL with
+  {"searchUrl": <the engine's URL for the term ARCSEARCHTERMS>,
+   "placeholder": "ARCSEARCHTERMS"}
+at every ARC boot and whenever the default engine changes. ReplaceSearchTerms
+resolves every engine-specific parameter here; Android only substitutes the
+encoded query for the placeholder and calls OnOpenUrl. An empty searchUrl means
+there is no usable engine (e.g. search disabled by policy). TemplateURLService
+reports every keyword change, including sites auto-added as search engines while
+browsing, so the broadcast is only sent when the URL differs from the last one
+sent in this ARC session.
+
+Uses the existing intent_helper SendBroadcast channel, so no mojom change.
+Android side: device/fydeos arc-services OpenInChromeReceiver (FYDE-580).
+
+--- src.orig/chrome/browser/ash/arc/intent_helper/BUILD.gn
++++ src/chrome/browser/ash/arc/intent_helper/BUILD.gn
+@@ -32,6 +32,7 @@
+     "//chrome/browser/ash/system",
+     "//chrome/browser/profiles",
+     "//chrome/browser/profiles:profile",
++    "//chrome/browser/search_engines",
+     "//chrome/common",
+     "//chromeos/ash/components/network",
+     "//chromeos/ash/components/settings",
+@@ -44,6 +45,7 @@
+     "//components/onc",
+     "//components/prefs",
+     "//components/proxy_config",
++    "//components/search_engines",
+     "//content/public/browser",
+     "//net",
+     "//ui/aura",
+--- src.orig/chrome/browser/ash/arc/intent_helper/arc_settings_service.cc
++++ src/chrome/browser/ash/arc/intent_helper/arc_settings_service.cc
+@@ -35,6 +35,7 @@
+ #include "chrome/browser/global_features.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/profiles/profiles_state.h"
++#include "chrome/browser/search_engines/template_url_service_factory.h"
+ #include "chrome/common/pref_names.h"
+ #include "chromeos/ash/components/network/network_handler.h"
+ #include "chromeos/ash/components/network/network_state.h"
+@@ -62,6 +63,9 @@
+ #include "components/proxy_config/proxy_config_dictionary.h"
+ #include "components/proxy_config/proxy_config_pref_names.h"
+ #include "components/proxy_config/proxy_prefs.h"
++#include "components/search_engines/template_url.h"
++#include "components/search_engines/template_url_service.h"
++#include "components/search_engines/template_url_service_observer.h"
+ #include "net/base/url_util.h"
+ #include "net/proxy_resolution/proxy_config.h"
+ #include "net/proxy_resolution/proxy_host_matching_rules.h"
+@@ -82,6 +86,13 @@
+ constexpr char kSetPageZoomAction[] =
+     "org.chromium.arc.intent_helper.SET_PAGE_ZOOM";
+ constexpr char kSetProxyAction[] = "org.chromium.arc.intent_helper.SET_PROXY";
++// [FydeOS] fydroid turns Android web searches into a URL for Chrome's default
++// search engine. It receives the engine's search URL for this placeholder term
++// and substitutes the real query, so every engine-specific parameter is
++// already resolved here.
++constexpr char kSetDefaultSearchUrlAction[] =
++    "org.chromium.arc.intent_helper.SET_DEFAULT_SEARCH_URL";
++constexpr char16_t kSearchTermsPlaceholder[] = u"ARCSEARCHTERMS";
+ 
+ constexpr char kArcProxyBypassListDelimiter[] = ",";
+ 
+@@ -235,7 +246,8 @@
+ // about and sends the new values to Android to keep the state in sync.
+ class ArcSettingsServiceImpl : public TimezoneSettings::Observer,
+                                public ConnectionObserver<mojom::AppInstance>,
+-                               public ash::NetworkStateHandlerObserver {
++                               public ash::NetworkStateHandlerObserver,
++                               public TemplateURLServiceObserver {
+  public:
+   // `local_state` and `application_locale_storage` must be non-null and must
+   // outlive `this`.
+@@ -258,6 +270,10 @@
+   // NetworkStateHandlerObserver:
+   void DefaultNetworkChanged(const ash::NetworkState* network) override;
+ 
++  // TemplateURLServiceObserver:
++  void OnTemplateURLServiceChanged() override;
++  void OnTemplateURLServiceShuttingDown() override;
++
+   // Retrieves Chrome's state for the settings that need to be synced on the
+   // initial Android boot and send it to Android. Called by ArcSettingsService.
+   void SyncInitialSettings() const;
+@@ -288,6 +304,7 @@
+   void SyncBackupEnabled() const;
+   void SyncCaptionStyle() const;
+   void SyncConsumerAutoUpdateToggle() const;
++  void SyncDefaultSearchUrl() const;
+   void SyncLocale() const;
+   void SyncLocationServiceEnabled() const;
+   void SyncProxySettings() const;
+@@ -365,6 +382,15 @@
+                           ash::NetworkStateHandlerObserver>
+       network_state_handler_observer_{this};
+ 
++  base::ScopedObservation<TemplateURLService, TemplateURLServiceObserver>
++      template_url_service_observation_{this};
++
++  // The search URL last sent to Android. TemplateURLService reports every
++  // keyword change (e.g. sites auto-added as search engines while browsing),
++  // not only a new default engine, so unchanged URLs are not resent. Lives as
++  // long as this ARC session, so each session still gets the URL once.
++  mutable std::optional<std::string> synced_search_url_;
++
+   // Name of the default network. Used to keep track of whether the default
+   // network has changed.
+   std::string default_network_name_;
+@@ -583,6 +609,14 @@
+ 
+   network_state_handler_observer_.Observe(
+       ash::NetworkHandler::Get()->network_state_handler());
++
++  // OnTemplateURLServiceChanged() fires once the service has loaded and on
++  // every later change of the default search engine.
++  if (TemplateURLService* template_url_service =
++          TemplateURLServiceFactory::GetForProfile(profile_)) {
++    template_url_service_observation_.Observe(template_url_service);
++    template_url_service->Load();
++  }
+ }
+ 
+ void ArcSettingsServiceImpl::StopObservingSettingsChanges() {
+@@ -592,6 +626,15 @@
+ 
+   TimezoneSettings::GetInstance()->RemoveObserver(this);
+   network_state_handler_observer_.Reset();
++  template_url_service_observation_.Reset();
++}
++
++void ArcSettingsServiceImpl::OnTemplateURLServiceChanged() {
++  SyncDefaultSearchUrl();
++}
++
++void ArcSettingsServiceImpl::OnTemplateURLServiceShuttingDown() {
++  template_url_service_observation_.Reset();
+ }
+ 
+ void ArcSettingsServiceImpl::SyncInitialSettings() const {
+@@ -608,6 +651,7 @@
+   SyncAccessibilityVirtualKeyboardEnabled();
+   SyncCaptionStyle();
+   SyncConsumerAutoUpdateToggle();
++  SyncDefaultSearchUrl();
+   SyncProxySettings();
+   SyncReportingConsent(/*initial_sync=*/false);
+   SyncPictureInPictureEnabled();
+@@ -886,6 +930,35 @@
+                         extras);
+ }
+ 
++void ArcSettingsServiceImpl::SyncDefaultSearchUrl() const {
++  TemplateURLService* template_url_service =
++      TemplateURLServiceFactory::GetForProfile(profile_);
++  if (!template_url_service || !template_url_service->loaded()) {
++    return;
++  }
++  // An empty URL tells Android there is no usable default search engine, e.g.
++  // when policy disables search.
++  std::string search_url;
++  const SearchTermsData& search_terms_data =
++      template_url_service->search_terms_data();
++  const TemplateURL* provider =
++      template_url_service->GetDefaultSearchProvider();
++  if (provider && provider->url_ref().SupportsReplacement(search_terms_data)) {
++    search_url = provider->url_ref().ReplaceSearchTerms(
++        TemplateURLRef::SearchTermsArgs(
++            std::u16string(kSearchTermsPlaceholder)),
++        search_terms_data);
++  }
++  if (synced_search_url_ == search_url) {
++    return;
++  }
++  synced_search_url_ = search_url;
++  base::DictValue extras;
++  extras.Set("searchUrl", search_url);
++  extras.Set("placeholder", base::UTF16ToUTF8(kSearchTermsPlaceholder));
++  SendSettingsBroadcast(kSetDefaultSearchUrlAction, extras);
++}
++
+ void ArcSettingsServiceImpl::SyncUse24HourClock() const {
+   const PrefService::Preference* pref =
+       registrar_.prefs()->FindPreference(ash::prefs::kUse24HourClock);
