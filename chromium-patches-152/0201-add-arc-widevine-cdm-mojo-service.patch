@@ -1,0 +1,2073 @@
+--- a/chrome/browser/ash/arc/cdm/BUILD.gn
++++ b/chrome/browser/ash/arc/cdm/BUILD.gn
+@@ -0,0 +1,36 @@
++# Copyright 2026 The FydeOS Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++assert(is_chromeos)
++
++static_library("cdm") {
++  sources = [
++    "arc_cdm.cc",
++    "arc_cdm.h",
++    "arc_cdm_bridge.cc",
++    "arc_cdm_bridge.h",
++    "arc_cdm_frame_interfaces.cc",
++    "arc_cdm_frame_interfaces.h",
++    "arc_cdm_storage.cc",
++    "arc_cdm_storage.h",
++  ]
++
++  public_deps = [ "//chrome/browser:browser_public_dependencies" ]
++
++  deps = [
++    "//base",
++    "//chrome/common",
++    "//chromeos/ash/experiences/arc",
++    "//chromeos/ash/experiences/arc/mojom",
++    "//components/keyed_service/core",
++    "//content/public/browser",
++    "//media",
++    "//media:media_buildflags",
++    "//media/mojo/clients",
++    "//media/mojo/mojom",
++    "//mojo/public/cpp/bindings",
++    "//third_party/widevine/cdm:buildflags",
++    "//url",
++  ]
++}
+--- a/chrome/browser/ash/arc/cdm/DEPS
++++ b/chrome/browser/ash/arc/cdm/DEPS
+@@ -0,0 +1,7 @@
++# The CDM library this bridge hands to ARC is the same one Chrome loads for web
++# playback, and //chrome/common is what knows where it is (bundled vs. the
++# version Component Update staged).
++include_rules = [
++  "+chrome/common/media/cdm_registration.h",
++  "+third_party/widevine/cdm",
++]
+--- a/chrome/browser/ash/arc/cdm/arc_cdm.cc
++++ b/chrome/browser/ash/arc/cdm/arc_cdm.cc
+@@ -0,0 +1,475 @@
++// Copyright 2026 The FydeOS Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ash/arc/cdm/arc_cdm.h"
++
++#include <optional>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/notreached.h"
++#include "base/time/time.h"
++#include "media/base/cdm_promise.h"
++#include "media/base/decrypt_config.h"
++#include "media/base/eme_constants.h"
++#include "media/base/encryption_pattern.h"
++#include "media/base/subsample_entry.h"
++#include "media/mojo/clients/mojo_decryptor.h"
++#include "mojo/public/cpp/bindings/callback_helpers.h"
++
++namespace arc {
++
++namespace {
++
++mojom::CdmStatus ToCdmStatus(const media::mojom::CdmPromiseResult& result) {
++  if (result.success) {
++    return mojom::CdmStatus::kSuccess;
++  }
++
++  LOG(ERROR) << "ArcCdm: CDM rejected the request: " << result.error_message
++             << " (system code " << result.system_code << ")";
++
++  switch (result.exception) {
++    case media::CdmPromise::Exception::NOT_SUPPORTED_ERROR:
++      return mojom::CdmStatus::kNotSupported;
++    case media::CdmPromise::Exception::INVALID_STATE_ERROR:
++      return mojom::CdmStatus::kInvalidState;
++    case media::CdmPromise::Exception::QUOTA_EXCEEDED_ERROR:
++      return mojom::CdmStatus::kQuotaExceeded;
++    case media::CdmPromise::Exception::TYPE_ERROR:
++      return mojom::CdmStatus::kInvalidArgument;
++  }
++  return mojom::CdmStatus::kFailed;
++}
++
++media::CdmSessionType ToMediaSessionType(mojom::CdmSessionType session_type) {
++  switch (session_type) {
++    case mojom::CdmSessionType::kTemporary:
++      return media::CdmSessionType::kTemporary;
++    case mojom::CdmSessionType::kPersistentLicense:
++      return media::CdmSessionType::kPersistentLicense;
++  }
++  return media::CdmSessionType::kTemporary;
++}
++
++mojom::CdmMessageType ToArcMessageType(media::CdmMessageType message_type) {
++  switch (message_type) {
++    case media::CdmMessageType::LICENSE_REQUEST:
++      return mojom::CdmMessageType::kLicenseRequest;
++    case media::CdmMessageType::LICENSE_RENEWAL:
++      return mojom::CdmMessageType::kLicenseRenewal;
++    case media::CdmMessageType::LICENSE_RELEASE:
++      return mojom::CdmMessageType::kLicenseRelease;
++    case media::CdmMessageType::INDIVIDUALIZATION_REQUEST:
++      return mojom::CdmMessageType::kIndividualizationRequest;
++  }
++  return mojom::CdmMessageType::kLicenseRequest;
++}
++
++mojom::CdmKeyStatus ToArcKeyStatus(media::CdmKeyInformation::KeyStatus status) {
++  switch (status) {
++    case media::CdmKeyInformation::USABLE:
++      return mojom::CdmKeyStatus::kUsable;
++    case media::CdmKeyInformation::INTERNAL_ERROR:
++      return mojom::CdmKeyStatus::kInternalError;
++    case media::CdmKeyInformation::EXPIRED:
++      return mojom::CdmKeyStatus::kExpired;
++    case media::CdmKeyInformation::OUTPUT_RESTRICTED:
++      return mojom::CdmKeyStatus::kOutputRestricted;
++    case media::CdmKeyInformation::OUTPUT_DOWNSCALED:
++      return mojom::CdmKeyStatus::kOutputDownscaled;
++    case media::CdmKeyInformation::KEY_STATUS_PENDING:
++      return mojom::CdmKeyStatus::kStatusPending;
++    case media::CdmKeyInformation::RELEASED:
++      return mojom::CdmKeyStatus::kReleased;
++    case media::CdmKeyInformation::USABLE_IN_FUTURE:
++      // Android has no "usable later" status; pending is the closest thing and
++      // keeps the app waiting rather than failing.
++      return mojom::CdmKeyStatus::kStatusPending;
++  }
++  return mojom::CdmKeyStatus::kInternalError;
++}
++
++mojom::CdmStatus ToArcDecryptStatus(media::Decryptor::Status status) {
++  switch (status) {
++    case media::Decryptor::kSuccess:
++      return mojom::CdmStatus::kSuccess;
++    case media::Decryptor::kNoKey:
++      // The contract has no "no license yet" code (see cdm.mojom).
++      // kInvalidState is the closest: the buffer is fine, the CDM just has no
++      // usable key for it yet. If this turns out to matter to the framework,
++      // both copies of cdm.mojom need a kNoKey, not a one-sided edit here.
++      LOG(WARNING) << "ArcCdm: decrypt with no usable key";
++      return mojom::CdmStatus::kInvalidState;
++    case media::Decryptor::kNeedMoreData:
++      // Only meaningful for decrypt-and-decode, which this path never does.
++      return mojom::CdmStatus::kDecryptError;
++    case media::Decryptor::kError:
++      return mojom::CdmStatus::kDecryptError;
++  }
++  return mojom::CdmStatus::kDecryptError;
++}
++
++// Builds the buffer to hand to the Decryptor, or nullptr if the request does
++// not describe a decryptable sample.
++scoped_refptr<media::DecoderBuffer> MakeDecoderBuffer(
++    const std::vector<uint8_t>& data,
++    const mojom::CdmDecryptConfig& config) {
++  if (data.empty()) {
++    LOG(ERROR) << "ArcCdm: empty sample";
++    return nullptr;
++  }
++  // DecryptConfig requires a full-size IV, as defined by WebM and ISO.
++  constexpr size_t kIvSize = 16;
++  if (config.key_id.empty() || config.iv.size() != kIvSize) {
++    LOG(ERROR) << "ArcCdm: bad key id (" << config.key_id.size()
++               << " bytes) or IV (" << config.iv.size() << " bytes)";
++    return nullptr;
++  }
++
++  std::vector<media::SubsampleEntry> subsamples;
++  subsamples.reserve(config.subsamples.size());
++  for (const auto& subsample : config.subsamples) {
++    subsamples.emplace_back(subsample->clear_bytes, subsample->cipher_bytes);
++  }
++  // An empty subsample list means the whole sample is encrypted.
++  if (!subsamples.empty() &&
++      !media::VerifySubsamplesMatchSize(subsamples, data.size())) {
++    LOG(ERROR) << "ArcCdm: subsamples do not add up to " << data.size()
++               << " bytes";
++    return nullptr;
++  }
++
++  const std::string key_id(config.key_id.begin(), config.key_id.end());
++  const std::string iv(config.iv.begin(), config.iv.end());
++
++  std::unique_ptr<media::DecryptConfig> decrypt_config;
++  switch (config.scheme) {
++    case mojom::CdmEncryptionScheme::kCenc:
++      decrypt_config =
++          media::DecryptConfig::CreateCencConfig(key_id, iv, subsamples);
++      break;
++    case mojom::CdmEncryptionScheme::kCbcs: {
++      std::optional<media::EncryptionPattern> pattern;
++      if (config.pattern) {
++        pattern = media::EncryptionPattern::Create(
++            config.pattern->crypt_byte_block, config.pattern->skip_byte_block);
++        if (!pattern) {
++          LOG(ERROR) << "ArcCdm: invalid cbcs pattern";
++          return nullptr;
++        }
++      }
++      decrypt_config = media::DecryptConfig::CreateCbcsConfig(
++          key_id, iv, subsamples, std::move(pattern));
++      break;
++    }
++    case mojom::CdmEncryptionScheme::kUnencrypted:
++      // Handled by the caller without involving the CDM.
++      NOTREACHED();
++  }
++
++  auto buffer = media::DecoderBuffer::CopyFrom(data);
++  // The Decryptor ignores timing for raw decrypt, but the buffer still has to
++  // serialise, so give it a valid one rather than kNoTimestamp.
++  buffer->set_timestamp(base::TimeDelta());
++  buffer->set_decrypt_config(std::move(decrypt_config));
++  return buffer;
++}
++
++}  // namespace
++
++ArcCdm::PendingDecrypt::PendingDecrypt(
++    scoped_refptr<media::DecoderBuffer> buffer,
++    DecryptCallback callback)
++    : buffer(std::move(buffer)), callback(std::move(callback)) {}
++ArcCdm::PendingDecrypt::PendingDecrypt(PendingDecrypt&&) = default;
++ArcCdm::PendingDecrypt& ArcCdm::PendingDecrypt::operator=(PendingDecrypt&&) =
++    default;
++ArcCdm::PendingDecrypt::~PendingDecrypt() = default;
++
++ArcCdm::ArcCdm(
++    mojo::Remote<media::mojom::ContentDecryptionModule> cdm,
++    mojo::PendingRemote<media::mojom::Decryptor> decryptor,
++    mojo::PendingAssociatedRemote<mojom::CdmSessionClient> session_client)
++    : cdm_(std::move(cdm)) {
++  session_client_.Bind(std::move(session_client));
++
++  // Must be the first call on the CDM, and associated so that session events
++  // stay ordered against the promises that trigger them.
++  cdm_->SetClient(cdm_client_receiver_.BindNewEndpointAndPassRemote());
++
++  cdm_.set_disconnect_handler(
++      base::BindOnce(&ArcCdm::OnCdmDisconnected, base::Unretained(this)));
++
++  if (decryptor) {
++    decryptor_ = std::make_unique<media::MojoDecryptor>(std::move(decryptor));
++  } else {
++    // Without a Decryptor the CDM can still run the license exchange, so keep
++    // going: Android will get sessions and keys, and only decrypt will fail.
++    LOG(ERROR) << "ArcCdm: CDM provided no Decryptor; decrypt unavailable";
++  }
++}
++
++ArcCdm::~ArcCdm() = default;
++
++void ArcCdm::SetDisconnectHandler(base::OnceClosure handler) {
++  disconnect_handler_ = std::move(handler);
++}
++
++void ArcCdm::SetServerCertificate(const std::vector<uint8_t>& certificate_data,
++                                  SetServerCertificateCallback callback) {
++  DVLOG(1) << __func__;
++  auto reply = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++      std::move(callback), mojom::CdmStatus::kFailed);
++  cdm_->SetServerCertificate(
++      certificate_data,
++      base::BindOnce(&ArcCdm::OnStatusPromise, weak_factory_.GetWeakPtr(),
++                     std::move(reply)));
++}
++
++void ArcCdm::CreateSessionAndGenerateRequest(
++    mojom::CdmSessionType session_type,
++    const std::vector<uint8_t>& init_data,
++    CreateSessionAndGenerateRequestCallback callback) {
++  DVLOG(1) << __func__;
++  auto reply = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++      std::move(callback), mojom::CdmStatus::kFailed, std::string());
++  // Android hands us the PSSH box straight from the container, which is
++  // exactly what EME calls "cenc" init data.
++  cdm_->CreateSessionAndGenerateRequest(
++      ToMediaSessionType(session_type), media::EmeInitDataType::CENC, init_data,
++      base::BindOnce(&ArcCdm::OnSessionCreated, weak_factory_.GetWeakPtr(),
++                     std::move(reply)));
++}
++
++void ArcCdm::LoadSession(mojom::CdmSessionType session_type,
++                         const std::string& session_id,
++                         LoadSessionCallback callback) {
++  DVLOG(1) << __func__ << ": " << session_id;
++  auto reply = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++      std::move(callback), mojom::CdmStatus::kFailed);
++  cdm_->LoadSession(
++      ToMediaSessionType(session_type), session_id,
++      base::BindOnce(&ArcCdm::OnSessionLoaded, weak_factory_.GetWeakPtr(),
++                     std::move(reply)));
++}
++
++void ArcCdm::UpdateSession(const std::string& session_id,
++                           const std::vector<uint8_t>& response,
++                           UpdateSessionCallback callback) {
++  DVLOG(1) << __func__ << ": " << session_id;
++  auto reply = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++      std::move(callback), mojom::CdmStatus::kFailed);
++  cdm_->UpdateSession(
++      session_id, response,
++      base::BindOnce(&ArcCdm::OnStatusPromise, weak_factory_.GetWeakPtr(),
++                     std::move(reply)));
++}
++
++void ArcCdm::CloseSession(const std::string& session_id,
++                          CloseSessionCallback callback) {
++  DVLOG(1) << __func__ << ": " << session_id;
++  closing_sessions_.insert(session_id);
++  // The reply is not wrapped directly here, unlike every other call:
++  // OnSessionCloseDone() has to run even when the CDM drops the promise,
++  // because it is what releases the held-back OnSessionClosed event.
++  cdm_->CloseSession(session_id,
++                     mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++                         base::BindOnce(&ArcCdm::OnSessionCloseDone,
++                                        weak_factory_.GetWeakPtr(), session_id,
++                                        std::move(callback)),
++                         /*result=*/nullptr));
++}
++
++void ArcCdm::OnSessionCloseDone(const std::string& session_id,
++                                CloseSessionCallback callback,
++                                media::mojom::CdmPromiseResultPtr result) {
++  // Reply first, event second. See OnSessionClosed().
++  std::move(callback).Run(result ? ToCdmStatus(*result)
++                                 : mojom::CdmStatus::kFailed);
++
++  closing_sessions_.erase(session_id);
++  if (deferred_session_closed_.erase(session_id)) {
++    session_client_->OnSessionClosed(session_id);
++  }
++}
++
++void ArcCdm::RemoveSession(const std::string& session_id,
++                           RemoveSessionCallback callback) {
++  DVLOG(1) << __func__ << ": " << session_id;
++  auto reply = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++      std::move(callback), mojom::CdmStatus::kFailed);
++  cdm_->RemoveSession(
++      session_id, base::BindOnce(&ArcCdm::OnStatusPromise,
++                                 weak_factory_.GetWeakPtr(), std::move(reply)));
++}
++
++void ArcCdm::Decrypt(const std::string& session_id,
++                     const std::vector<uint8_t>& encrypted_data,
++                     mojom::CdmDecryptConfigPtr decrypt_config,
++                     DecryptCallback callback) {
++  DVLOG(3) << __func__ << ": " << encrypted_data.size() << " bytes";
++  auto reply = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++      std::move(callback), mojom::CdmStatus::kFailed, std::vector<uint8_t>());
++
++  // |session_id| is deliberately unused: the CDM resolves the key by key ID
++  // across every open session, the same way EME does. It stays in the contract
++  // because Android's ICryptoPlugin is addressed per session.
++
++  if (!decrypt_config) {
++    std::move(reply).Run(mojom::CdmStatus::kInvalidArgument, {});
++    return;
++  }
++
++  // Clear samples inside a protected stream never reach the CDM.
++  if (decrypt_config->scheme == mojom::CdmEncryptionScheme::kUnencrypted) {
++    std::move(reply).Run(mojom::CdmStatus::kSuccess, encrypted_data);
++    return;
++  }
++
++  if (!decryptor_) {
++    std::move(reply).Run(mojom::CdmStatus::kNotSupported, {});
++    return;
++  }
++
++  auto buffer = MakeDecoderBuffer(encrypted_data, *decrypt_config);
++  if (!buffer) {
++    std::move(reply).Run(mojom::CdmStatus::kInvalidArgument, {});
++    return;
++  }
++
++  decrypt_queue_.emplace_back(std::move(buffer), std::move(reply));
++  MaybeStartNextDecrypt();
++}
++
++void ArcCdm::OnSessionMessage(const std::string& session_id,
++                              media::CdmMessageType message_type,
++                              const std::vector<uint8_t>& message) {
++  DVLOG(1) << __func__ << ": " << session_id;
++  session_client_->OnSessionMessage(session_id, ToArcMessageType(message_type),
++                                    message);
++}
++
++void ArcCdm::OnSessionClosed(const std::string& session_id,
++                             media::CdmSessionClosedReason reason) {
++  DVLOG(1) << __func__ << ": " << session_id
++           << " reason=" << static_cast<int>(reason);
++
++  // The CDM emits this *before* it resolves the CloseSession() promise, and
++  // both travel the same associated pipe, so mojo requires Android to dispatch
++  // the event before it can see the reply its closeSession() is blocked on.
++  // Anything the Android side does in response to the event -- taking the
++  // session lock, or tearing down the Cdm endpoint -- then strands that reply.
++  // Hold the event back until the reply has gone out.
++  if (closing_sessions_.contains(session_id)) {
++    DVLOG(1) << "ArcCdm: holding OnSessionClosed behind the close reply";
++    deferred_session_closed_.insert(session_id);
++    return;
++  }
++
++  // Not from a CloseSession() of ours -- the CDM dropped the session itself.
++  session_client_->OnSessionClosed(session_id);
++}
++
++void ArcCdm::OnSessionKeysChange(
++    const std::string& session_id,
++    bool has_additional_usable_key,
++    std::vector<std::unique_ptr<media::CdmKeyInformation>> keys_info) {
++  DVLOG(1) << __func__ << ": " << session_id << " keys=" << keys_info.size();
++  std::vector<mojom::CdmKeyInfoPtr> arc_keys_info;
++  arc_keys_info.reserve(keys_info.size());
++  for (const auto& key_info : keys_info) {
++    auto arc_key_info = mojom::CdmKeyInfo::New();
++    arc_key_info->key_id = key_info->key_id;
++    arc_key_info->status = ToArcKeyStatus(key_info->status);
++    arc_keys_info.push_back(std::move(arc_key_info));
++  }
++  session_client_->OnSessionKeysChange(session_id, has_additional_usable_key,
++                                       std::move(arc_keys_info));
++}
++
++void ArcCdm::OnSessionExpirationUpdate(const std::string& session_id,
++                                       double new_expiry_time_sec) {
++  DVLOG(1) << __func__ << ": " << session_id;
++  session_client_->OnSessionExpirationUpdate(session_id, new_expiry_time_sec);
++}
++
++void ArcCdm::OnStatusPromise(
++    base::OnceCallback<void(mojom::CdmStatus)> callback,
++    media::mojom::CdmPromiseResultPtr result) {
++  std::move(callback).Run(ToCdmStatus(*result));
++}
++
++void ArcCdm::OnSessionCreated(CreateSessionAndGenerateRequestCallback callback,
++                              media::mojom::CdmPromiseResultPtr result,
++                              const std::string& session_id) {
++  std::move(callback).Run(ToCdmStatus(*result), session_id);
++}
++
++void ArcCdm::OnSessionLoaded(LoadSessionCallback callback,
++                             media::mojom::CdmPromiseResultPtr result,
++                             const std::string& session_id) {
++  // EME reports "no such session" as success with an empty session ID; the ARC
++  // contract has a dedicated status for it.
++  if (result->success && session_id.empty()) {
++    std::move(callback).Run(mojom::CdmStatus::kSessionNotFound);
++    return;
++  }
++  std::move(callback).Run(ToCdmStatus(*result));
++}
++
++void ArcCdm::MaybeStartNextDecrypt() {
++  if (in_flight_decrypt_callback_ || decrypt_queue_.empty()) {
++    return;
++  }
++
++  PendingDecrypt next = std::move(decrypt_queue_.front());
++  decrypt_queue_.pop_front();
++  in_flight_decrypt_callback_ = std::move(next.callback);
++
++  // Everything here is raw decrypt, which the library CDM handles identically
++  // for both stream types; the Decryptor only uses the type to pick which
++  // in-flight slot the request occupies, and we only ever use one.
++  decryptor_->Decrypt(
++      media::Decryptor::kAudio, std::move(next.buffer),
++      base::BindOnce(&ArcCdm::OnDecryptDone, weak_factory_.GetWeakPtr()));
++}
++
++void ArcCdm::OnDecryptDone(media::Decryptor::Status status,
++                           scoped_refptr<media::DecoderBuffer> buffer) {
++  DecryptCallback callback = std::move(in_flight_decrypt_callback_);
++  if (!callback) {
++    // Torn down while this decrypt was in flight. MojoDecryptor still runs the
++    // callback on connection loss, but the ARC-side reply has already been
++    // failed by OnCdmDisconnected().
++    return;
++  }
++
++  if (status != media::Decryptor::kSuccess) {
++    std::move(callback).Run(ToArcDecryptStatus(status), {});
++  } else if (!buffer || buffer->end_of_stream()) {
++    LOG(ERROR) << "ArcCdm: decrypt reported success with no buffer";
++    std::move(callback).Run(mojom::CdmStatus::kDecryptError, {});
++  } else {
++    std::move(callback).Run(
++        mojom::CdmStatus::kSuccess,
++        std::vector<uint8_t>(buffer->begin(), buffer->end()));
++  }
++
++  MaybeStartNextDecrypt();
++}
++
++void ArcCdm::OnCdmDisconnected() {
++  LOG(ERROR) << "ArcCdm: lost the CDM connection";
++  // Drop everything still queued. These callbacks were wrapped, so Android gets
++  // a failure rather than a hang.
++  decrypt_queue_.clear();
++  in_flight_decrypt_callback_.Reset();
++  if (disconnect_handler_) {
++    std::move(disconnect_handler_).Run();
++  }
++}
++
++}  // namespace arc
+--- a/chrome/browser/ash/arc/cdm/arc_cdm.h
++++ b/chrome/browser/ash/arc/cdm/arc_cdm.h
+@@ -0,0 +1,165 @@
++// Copyright 2026 The FydeOS Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_ASH_ARC_CDM_ARC_CDM_H_
++#define CHROME_BROWSER_ASH_ARC_CDM_ARC_CDM_H_
++
++#include <stdint.h>
++
++#include <memory>
++#include <set>
++#include <string>
++#include <vector>
++
++#include "base/containers/circular_deque.h"
++#include "base/functional/callback.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
++#include "chromeos/ash/experiences/arc/mojom/cdm.mojom.h"
++#include "media/base/cdm_key_information.h"
++#include "media/base/content_decryption_module.h"
++#include "media/base/decoder_buffer.h"
++#include "media/base/decryptor.h"
++#include "media/mojo/mojom/content_decryption_module.mojom.h"
++#include "media/mojo/mojom/decryptor.mojom.h"
++#include "mojo/public/cpp/bindings/associated_receiver.h"
++#include "mojo/public/cpp/bindings/associated_remote.h"
++#include "mojo/public/cpp/bindings/pending_associated_remote.h"
++#include "mojo/public/cpp/bindings/pending_remote.h"
++#include "mojo/public/cpp/bindings/remote.h"
++
++namespace media {
++class MojoDecryptor;
++}  // namespace media
++
++namespace arc {
++
++// One CDM instance for ARC: translates arc::mojom::Cdm (Android's
++// IDrmPlugin/ICryptoPlugin, narrowed) onto
++// media::mojom::ContentDecryptionModule (EME) talking to Chrome's library CDM
++// in the CDM utility process.
++//
++// The translation is mostly mechanical because the ARC contract was shaped
++// after EME on purpose. The parts that are not mechanical:
++//
++//  - Session events arrive from the CDM as EME callbacks and are pushed to
++//    Android over the associated CdmSessionClient, so they stay ordered against
++//    the request that caused them.
++//  - Decrypt() goes through media::MojoDecryptor rather than the CDM interface;
++//    the library CDM exposes raw decrypt only via its Decryptor. Requests are
++//    serialised: the Decryptor contract allows one outstanding decrypt per
++//    stream type, and everything here is one stream type.
++//  - Every reply callback is wrapped so it still runs if the CDM process dies.
++//    Android is blocked in a synchronous HAL call on the other end; a dropped
++//    reply would hang it rather than fail it.
++//
++// Lives on the UI thread, where ARC mojo calls arrive. The CDM itself runs on
++// its own sequence in the utility process, so nothing here blocks on it.
++class ArcCdm : public mojom::Cdm,
++               public media::mojom::ContentDecryptionModuleClient {
++ public:
++  ArcCdm(mojo::Remote<media::mojom::ContentDecryptionModule> cdm,
++         mojo::PendingRemote<media::mojom::Decryptor> decryptor,
++         mojo::PendingAssociatedRemote<mojom::CdmSessionClient> session_client);
++
++  ArcCdm(const ArcCdm&) = delete;
++  ArcCdm& operator=(const ArcCdm&) = delete;
++
++  ~ArcCdm() override;
++
++  // Runs |handler| when the CDM process drops the connection. The owner uses
++  // this to tear down the ARC-facing receiver; |handler| must not destroy
++  // |this| synchronously.
++  void SetDisconnectHandler(base::OnceClosure handler);
++
++  // mojom::Cdm:
++  void SetServerCertificate(const std::vector<uint8_t>& certificate_data,
++                            SetServerCertificateCallback callback) override;
++  void CreateSessionAndGenerateRequest(
++      mojom::CdmSessionType session_type,
++      const std::vector<uint8_t>& init_data,
++      CreateSessionAndGenerateRequestCallback callback) override;
++  void LoadSession(mojom::CdmSessionType session_type,
++                   const std::string& session_id,
++                   LoadSessionCallback callback) override;
++  void UpdateSession(const std::string& session_id,
++                     const std::vector<uint8_t>& response,
++                     UpdateSessionCallback callback) override;
++  void CloseSession(const std::string& session_id,
++                    CloseSessionCallback callback) override;
++  void RemoveSession(const std::string& session_id,
++                     RemoveSessionCallback callback) override;
++  void Decrypt(const std::string& session_id,
++               const std::vector<uint8_t>& encrypted_data,
++               mojom::CdmDecryptConfigPtr decrypt_config,
++               DecryptCallback callback) override;
++
++  // media::mojom::ContentDecryptionModuleClient:
++  void OnSessionMessage(const std::string& session_id,
++                        media::CdmMessageType message_type,
++                        const std::vector<uint8_t>& message) override;
++  void OnSessionClosed(const std::string& session_id,
++                       media::CdmSessionClosedReason reason) override;
++  void OnSessionKeysChange(
++      const std::string& session_id,
++      bool has_additional_usable_key,
++      std::vector<std::unique_ptr<media::CdmKeyInformation>> keys_info)
++      override;
++  void OnSessionExpirationUpdate(const std::string& session_id,
++                                 double new_expiry_time_sec) override;
++
++ private:
++  struct PendingDecrypt {
++    PendingDecrypt(scoped_refptr<media::DecoderBuffer> buffer,
++                   DecryptCallback callback);
++    PendingDecrypt(PendingDecrypt&&);
++    PendingDecrypt& operator=(PendingDecrypt&&);
++    ~PendingDecrypt();
++
++    scoped_refptr<media::DecoderBuffer> buffer;
++    DecryptCallback callback;
++  };
++
++  // Promise plumbing: the EME promise result carries an exception that has to
++  // be flattened into the single CdmStatus the ARC contract returns.
++  void OnStatusPromise(base::OnceCallback<void(mojom::CdmStatus)> callback,
++                       media::mojom::CdmPromiseResultPtr result);
++  void OnSessionCreated(CreateSessionAndGenerateRequestCallback callback,
++                        media::mojom::CdmPromiseResultPtr result,
++                        const std::string& session_id);
++  void OnSessionLoaded(LoadSessionCallback callback,
++                       media::mojom::CdmPromiseResultPtr result,
++                       const std::string& session_id);
++  void OnSessionCloseDone(const std::string& session_id,
++                          CloseSessionCallback callback,
++                          media::mojom::CdmPromiseResultPtr result);
++
++  void MaybeStartNextDecrypt();
++  void OnDecryptDone(media::Decryptor::Status status,
++                     scoped_refptr<media::DecoderBuffer> buffer);
++
++  void OnCdmDisconnected();
++
++  mojo::Remote<media::mojom::ContentDecryptionModule> cdm_;
++  std::unique_ptr<media::MojoDecryptor> decryptor_;
++  mojo::AssociatedRemote<mojom::CdmSessionClient> session_client_;
++  mojo::AssociatedReceiver<media::mojom::ContentDecryptionModuleClient>
++      cdm_client_receiver_{this};
++
++  base::OnceClosure disconnect_handler_;
++
++  // Sessions with a CloseSession() reply still outstanding, and the
++  // OnSessionClosed events held back behind those replies. See CloseSession().
++  std::set<std::string> closing_sessions_;
++  std::set<std::string> deferred_session_closed_;
++
++  base::circular_deque<PendingDecrypt> decrypt_queue_;
++  DecryptCallback in_flight_decrypt_callback_;
++
++  base::WeakPtrFactory<ArcCdm> weak_factory_{this};
++};
++
++}  // namespace arc
++
++#endif  // CHROME_BROWSER_ASH_ARC_CDM_ARC_CDM_H_
+--- a/chrome/browser/ash/arc/cdm/arc_cdm_bridge.cc
++++ b/chrome/browser/ash/arc/cdm/arc_cdm_bridge.cc
+@@ -0,0 +1,349 @@
++// Copyright 2026 The FydeOS Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ash/arc/cdm/arc_cdm_bridge.h"
++
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/no_destructor.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/task/thread_pool.h"
++#include "chrome/browser/ash/arc/cdm/arc_cdm.h"
++#include "chromeos/ash/experiences/arc/arc_browser_context_keyed_service_factory_base.h"
++#include "chromeos/ash/experiences/arc/session/arc_bridge_service.h"
++#include "content/public/browser/browser_context.h"
++#include "content/public/browser/service_process_host.h"
++#include "media/base/cdm_config.h"
++#include "media/media_buildflags.h"
++#include "mojo/public/cpp/bindings/callback_helpers.h"
++#include "third_party/widevine/cdm/buildflags.h"
++
++// The library CDM is what this whole bridge is for; without it there is
++// nothing to hand ARC, and CreateCdm() answers kNotSupported.
++#define ARC_CDM_LIBRARY_WIDEVINE \
++  (BUILDFLAG(ENABLE_WIDEVINE) && BUILDFLAG(ENABLE_LIBRARY_CDMS))
++
++#if ARC_CDM_LIBRARY_WIDEVINE
++#include "chrome/common/media/cdm_registration.h"
++#include "third_party/widevine/cdm/widevine_cdm_common.h"
++#endif
++
++namespace arc {
++
++namespace {
++
++// Directory under the profile for the CDM's own files. See ArcCdmStorage for
++// why ARC does not share Chrome's web-playback CDM storage.
++constexpr base::FilePath::CharType kArcCdmStorageDir[] =
++    FILE_PATH_LITERAL("arc_cdm_storage");
++
++// How many times the CDM service process may die, with no CDM successfully
++// created in between, before we stop relaunching it. See
++// ArcCdmBridge::OnCdmServiceDisconnected().
++constexpr int kMaxConsecutiveServiceFailures = 3;
++
++// Why the CDM could not be created, in the two words the ARC contract has for
++// it. kNotSupported is the one that matters: it is what makes Android report
++// the scheme as unavailable and stop asking, so it has to mean "there is no
++// usable CDM here", never "this attempt failed". Anything that might work on a
++// retry stays kFailed.
++mojom::CdmStatus ToCdmStatus(media::CreateCdmStatus status) {
++  switch (status) {
++    // No usable library behind the path we found: it never loaded, so there is
++    // no CreateCdmFunc, no factory, and no point retrying.
++    case media::CreateCdmStatus::kCreateCdmFuncNotAvailable:
++    case media::CreateCdmStatus::kCdmFactoryCreationFailed:
++    case media::CreateCdmStatus::kCdmNotSupported:
++    case media::CreateCdmStatus::kUnsupportedKeySystem:
++    case media::CreateCdmStatus::kInvalidCdmConfig:
++      return mojom::CdmStatus::kNotSupported;
++    default:
++      return mojom::CdmStatus::kFailed;
++  }
++}
++
++bool IsSupportedKeySystem(const std::string& key_system) {
++#if ARC_CDM_LIBRARY_WIDEVINE
++  return key_system == kWidevineKeySystem;
++#else
++  return false;
++#endif
++}
++
++// Finds the library CDM Chrome itself would load for web playback -- the
++// bundled one or, if Component Update staged a newer one, that. Runs on a
++// blocking sequence: it reads the hint file and the CDM manifest.
++std::optional<base::FilePath> FindWidevineCdmPath() {
++#if ARC_CDM_LIBRARY_WIDEVINE
++  for (const auto& cdm : GetSoftwareSecureWidevine()) {
++    if (cdm.key_system == kWidevineKeySystem && !cdm.path.empty()) {
++      return cdm.path;
++    }
++  }
++#endif
++  return std::nullopt;
++}
++
++// Singleton factory for ArcCdmBridge.
++class ArcCdmBridgeFactory
++    : public internal::ArcBrowserContextKeyedServiceFactoryBase<
++          ArcCdmBridge,
++          ArcCdmBridgeFactory> {
++ public:
++  // Factory name used by ArcBrowserContextKeyedServiceFactoryBase.
++  static constexpr const char* kName = "ArcCdmBridgeFactory";
++
++  static ArcCdmBridgeFactory* GetInstance() {
++    static base::NoDestructor<ArcCdmBridgeFactory> instance;
++    return instance.get();
++  }
++
++ private:
++  friend base::NoDestructor<ArcCdmBridgeFactory>;
++  ArcCdmBridgeFactory() = default;
++  ~ArcCdmBridgeFactory() override = default;
++};
++
++}  // namespace
++
++ArcCdmBridge::PendingRequest::PendingRequest(
++    mojo::PendingAssociatedRemote<mojom::CdmSessionClient> client,
++    mojo::PendingAssociatedReceiver<mojom::Cdm> cdm,
++    CreateCdmCallback callback)
++    : client(std::move(client)),
++      cdm(std::move(cdm)),
++      callback(std::move(callback)) {}
++ArcCdmBridge::PendingRequest::PendingRequest(PendingRequest&&) = default;
++ArcCdmBridge::PendingRequest& ArcCdmBridge::PendingRequest::operator=(
++    PendingRequest&&) = default;
++ArcCdmBridge::PendingRequest::~PendingRequest() = default;
++
++// static
++ArcCdmBridge* ArcCdmBridge::GetForBrowserContext(
++    content::BrowserContext* context) {
++  return ArcCdmBridgeFactory::GetForBrowserContext(context);
++}
++
++ArcCdmBridge::ArcCdmBridge(content::BrowserContext* context,
++                           ArcBridgeService* bridge_service)
++    : arc_bridge_service_(bridge_service),
++      storage_dir_(context->GetPath().Append(kArcCdmStorageDir)) {
++  VLOG(1) << "ArcCdmBridge created";
++  arc_bridge_service_->cdm()->SetHost(this);
++}
++
++ArcCdmBridge::~ArcCdmBridge() {
++  arc_bridge_service_->cdm()->SetHost(nullptr);
++}
++
++void ArcCdmBridge::CreateCdm(
++    const std::string& key_system,
++    mojo::PendingAssociatedRemote<mojom::CdmSessionClient> client,
++    mojo::PendingAssociatedReceiver<mojom::Cdm> cdm,
++    CreateCdmCallback callback) {
++  VLOG(1) << "ArcCdmBridge::CreateCdm for " << key_system;
++
++  auto reply = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++      std::move(callback), mojom::CdmStatus::kFailed);
++
++  if (!IsSupportedKeySystem(key_system)) {
++    LOG(WARNING) << "ArcCdmBridge: unsupported key system " << key_system;
++    std::move(reply).Run(mojom::CdmStatus::kNotSupported);
++    return;
++  }
++
++  PendingRequest request(std::move(client), std::move(cdm), std::move(reply));
++
++  switch (state_) {
++    case ServiceState::kUnavailable:
++      // No CDM library in this image. Android degrades to "scheme
++      // unsupported", which is what we want it to report.
++      std::move(request.callback).Run(mojom::CdmStatus::kNotSupported);
++      return;
++    case ServiceState::kReady:
++      CreateCdmOnFactory(std::move(request));
++      return;
++    case ServiceState::kStarting:
++      pending_requests_.push_back(std::move(request));
++      return;
++    case ServiceState::kNotStarted:
++      pending_requests_.push_back(std::move(request));
++      state_ = ServiceState::kStarting;
++      if (cdm_path_) {
++        // Already located once; the process just needs restarting.
++        StartCdmService(*cdm_path_);
++      } else {
++        base::ThreadPool::PostTaskAndReplyWithResult(
++            FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++            base::BindOnce(&FindWidevineCdmPath),
++            base::BindOnce(&ArcCdmBridge::OnCdmPathResolved,
++                           weak_factory_.GetWeakPtr()));
++      }
++      return;
++  }
++}
++
++void ArcCdmBridge::OnCdmPathResolved(std::optional<base::FilePath> cdm_path) {
++  if (!cdm_path) {
++    LOG(ERROR) << "ArcCdmBridge: no Widevine CDM library on this image";
++    state_ = ServiceState::kUnavailable;
++    FlushPendingRequests(mojom::CdmStatus::kNotSupported);
++    return;
++  }
++
++  VLOG(1) << "ArcCdmBridge: using CDM at " << *cdm_path;
++  cdm_path_ = std::move(cdm_path);
++  StartCdmService(*cdm_path_);
++}
++
++void ArcCdmBridge::StartCdmService(const base::FilePath& cdm_path) {
++  DCHECK(!cdm_factory_);
++
++  content::ServiceProcessHost::Options options;
++  options.WithDisplayName("ARC Widevine Content Decryption Module Service");
++  content::ServiceProcessHost::Launch(
++      cdm_service_broker_.BindNewPipeAndPassReceiver(), options.Pass());
++
++  cdm_service_broker_->GetService(cdm_path,
++                                  cdm_service_.BindNewPipeAndPassReceiver());
++
++  if (!frame_interfaces_) {
++    frame_interfaces_ = std::make_unique<ArcCdmFrameInterfaces>(storage_dir_);
++  }
++  cdm_service_->CreateCdmFactory(cdm_factory_.BindNewPipeAndPassReceiver(),
++                                 frame_interfaces_->BindNewPipeAndPassRemote());
++
++  // Losing any of the three means the utility process is gone.
++  auto on_disconnect = base::BindRepeating(
++      &ArcCdmBridge::OnCdmServiceDisconnected, weak_factory_.GetWeakPtr());
++  cdm_service_broker_.set_disconnect_handler(on_disconnect);
++  cdm_service_.set_disconnect_handler(on_disconnect);
++  cdm_factory_.set_disconnect_handler(on_disconnect);
++
++  state_ = ServiceState::kReady;
++
++  std::vector<PendingRequest> requests = std::move(pending_requests_);
++  pending_requests_.clear();
++  for (auto& request : requests) {
++    CreateCdmOnFactory(std::move(request));
++  }
++}
++
++void ArcCdmBridge::CreateCdmOnFactory(PendingRequest request) {
++  DCHECK(cdm_factory_);
++
++  media::CdmConfig cdm_config;
++#if ARC_CDM_LIBRARY_WIDEVINE
++  cdm_config.key_system = kWidevineKeySystem;
++#endif
++  // Persistent state and a distinctive identifier are what let the CDM keep its
++  // provisioning between playbacks instead of re-provisioning every time.
++  cdm_config.allow_distinctive_identifier = true;
++  cdm_config.allow_persistent_state = true;
++  // Hardware-secure decoding would mean L1, which this path deliberately is
++  // not; see the class comment.
++  cdm_config.use_hw_secure_codecs = false;
++
++  cdm_factory_->CreateCdm(
++      cdm_config,
++      base::BindOnce(&ArcCdmBridge::OnCdmCreated, weak_factory_.GetWeakPtr(),
++                     std::move(request)));
++}
++
++void ArcCdmBridge::OnCdmCreated(
++    PendingRequest request,
++    mojo::PendingRemote<media::mojom::ContentDecryptionModule> created_cdm,
++    media::mojom::CdmContextPtr cdm_context,
++    media::CreateCdmStatus status) {
++  if (!created_cdm || !cdm_context) {
++    LOG(ERROR) << "ArcCdmBridge: CDM creation failed, status "
++               << static_cast<int>(status);
++    std::move(request.callback).Run(ToCdmStatus(status));
++    return;
++  }
++
++  VLOG(1) << "ArcCdmBridge: CDM created";
++
++  // The service works, so forget any earlier crashes: only failures with no
++  // working CDM in between count toward giving up.
++  consecutive_service_failures_ = 0;
++
++  auto arc_cdm = std::make_unique<ArcCdm>(
++      mojo::Remote<media::mojom::ContentDecryptionModule>(
++          std::move(created_cdm)),
++      std::move(cdm_context->decryptor), std::move(request.client));
++  ArcCdm* arc_cdm_ptr = arc_cdm.get();
++
++  mojo::ReceiverId id =
++      cdm_receivers_.Add(std::move(arc_cdm), std::move(request.cdm));
++  arc_cdm_ptr->SetDisconnectHandler(base::BindOnce(
++      &ArcCdmBridge::OnArcCdmDisconnected, weak_factory_.GetWeakPtr(), id));
++
++  std::move(request.callback).Run(mojom::CdmStatus::kSuccess);
++}
++
++void ArcCdmBridge::OnCdmServiceDisconnected() {
++  if (state_ == ServiceState::kUnavailable) {
++    return;  // Already gave up; nothing left to tear down.
++  }
++
++  cdm_factory_.reset();
++  cdm_service_.reset();
++  cdm_service_broker_.reset();
++
++  ++consecutive_service_failures_;
++  LOG(ERROR) << "ArcCdmBridge: CDM service process is gone (failure "
++             << consecutive_service_failures_ << " of "
++             << kMaxConsecutiveServiceFailures << ")";
++
++  if (consecutive_service_failures_ >= kMaxConsecutiveServiceFailures) {
++    // The library is there but unusable -- corrupt, wrong architecture, or
++    // staged half-written. Relaunching per request would spawn a doomed
++    // process for every retry the app makes, so stop and answer as though
++    // there were no CDM at all, which is what makes Android give up rather
++    // than retry. Latched for the life of the browser; a Chrome restart
++    // retries, by which point whatever staged a broken CDM has likely
++    // finished.
++    LOG(ERROR) << "ArcCdmBridge: giving up on the CDM service";
++    state_ = ServiceState::kUnavailable;
++    FlushPendingRequests(mojom::CdmStatus::kNotSupported);
++    return;
++  }
++
++  // The path is still good, so the next CreateCdm() just relaunches. Existing
++  // ArcCdm instances tear themselves down through their own disconnect
++  // handlers.
++  state_ = ServiceState::kNotStarted;
++
++  // Anything still queued fails rather than waiting on a process that is gone.
++  FlushPendingRequests(mojom::CdmStatus::kFailed);
++}
++
++void ArcCdmBridge::OnArcCdmDisconnected(mojo::ReceiverId id) {
++  // Do not destroy the ArcCdm from inside its own callback.
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&ArcCdmBridge::RemoveArcCdm,
++                                weak_factory_.GetWeakPtr(), id));
++}
++
++void ArcCdmBridge::RemoveArcCdm(mojo::ReceiverId id) {
++  cdm_receivers_.Remove(id);
++}
++
++void ArcCdmBridge::FlushPendingRequests(mojom::CdmStatus failure_status) {
++  std::vector<PendingRequest> requests = std::move(pending_requests_);
++  pending_requests_.clear();
++  for (auto& request : requests) {
++    std::move(request.callback).Run(failure_status);
++  }
++}
++
++// static
++void ArcCdmBridge::EnsureFactoryBuilt() {
++  ArcCdmBridgeFactory::GetInstance();
++}
++
++}  // namespace arc
+--- a/chrome/browser/ash/arc/cdm/arc_cdm_bridge.h
++++ b/chrome/browser/ash/arc/cdm/arc_cdm_bridge.h
+@@ -0,0 +1,148 @@
++// Copyright 2026 The FydeOS Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_ASH_ARC_CDM_ARC_CDM_BRIDGE_H_
++#define CHROME_BROWSER_ASH_ARC_CDM_ARC_CDM_BRIDGE_H_
++
++#include <memory>
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/files/file_path.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "chrome/browser/ash/arc/cdm/arc_cdm_frame_interfaces.h"
++#include "chromeos/ash/experiences/arc/mojom/cdm.mojom.h"
++#include "components/keyed_service/core/keyed_service.h"
++#include "media/base/cdm_factory.h"
++#include "media/mojo/mojom/cdm_service.mojom.h"
++#include "media/mojo/mojom/content_decryption_module.mojom.h"
++#include "mojo/public/cpp/bindings/pending_associated_receiver.h"
++#include "mojo/public/cpp/bindings/pending_associated_remote.h"
++#include "mojo/public/cpp/bindings/receiver_set.h"
++#include "mojo/public/cpp/bindings/remote.h"
++#include "mojo/public/cpp/bindings/unique_associated_receiver_set.h"
++
++namespace content {
++class BrowserContext;
++}  // namespace content
++
++namespace arc {
++
++class ArcBridgeService;
++
++// Gives ARC access to Widevine through the same library CDM Chrome uses for
++// web playback (libwidevinecdm.so, loaded into a sandboxed CDM utility
++// process). Android has no Widevine of its own on this board, and the stock
++// ARC++ route -- ArcOemCryptoBridge -> chromeos.cdm.mojom.CdmFactoryDaemon --
++// is a dead end here: it needs both Widevine's proprietary libwvdrmengine.so in
++// the vendor image and a cdm-oemcrypto daemon, and this board has neither. So
++// instead of putting a crypto backend underneath an Android-side Widevine
++// plugin, the whole key exchange happens on the Chrome side and Android keeps
++// only a thin DRM HAL that forwards to arc.mojom.Cdm.
++//
++// SCOPE: L3 / software only. Decrypted samples cross the ARC mojo bridge in the
++// clear, because there is no secure buffer to decrypt into. Key material never
++// leaves the CDM process, which is why this is acceptable, but it also means
++// this design cannot be extended to L1. Content that requires L1 will be
++// refused by the license server; that is the correct outcome, not a bug.
++//
++// One CDM utility process is started lazily on the first CreateCdm() and shared
++// by every ARC CDM instance. If it dies, the next CreateCdm() starts a new one;
++// the ARC-side CDMs that were using it are torn down so Android sees a clean
++// failure rather than a hang.
++//
++// Lives on the UI thread, where ARC mojo calls arrive.
++class ArcCdmBridge : public KeyedService, public mojom::CdmHost {
++ public:
++  // Returns the singleton instance for the given BrowserContext, or nullptr if
++  // the browser |context| is not allowed to use ARC.
++  static ArcCdmBridge* GetForBrowserContext(content::BrowserContext* context);
++
++  ArcCdmBridge(content::BrowserContext* context,
++               ArcBridgeService* bridge_service);
++
++  ArcCdmBridge(const ArcCdmBridge&) = delete;
++  ArcCdmBridge& operator=(const ArcCdmBridge&) = delete;
++
++  ~ArcCdmBridge() override;
++
++  // mojom::CdmHost:
++  void CreateCdm(const std::string& key_system,
++                 mojo::PendingAssociatedRemote<mojom::CdmSessionClient> client,
++                 mojo::PendingAssociatedReceiver<mojom::Cdm> cdm,
++                 CreateCdmCallback callback) override;
++
++  static void EnsureFactoryBuilt();
++
++ private:
++  // A CreateCdm() call waiting for the CDM service to come up.
++  struct PendingRequest {
++    PendingRequest(
++        mojo::PendingAssociatedRemote<mojom::CdmSessionClient> client,
++        mojo::PendingAssociatedReceiver<mojom::Cdm> cdm,
++        CreateCdmCallback callback);
++    PendingRequest(PendingRequest&&);
++    PendingRequest& operator=(PendingRequest&&);
++    ~PendingRequest();
++
++    mojo::PendingAssociatedRemote<mojom::CdmSessionClient> client;
++    mojo::PendingAssociatedReceiver<mojom::Cdm> cdm;
++    CreateCdmCallback callback;
++  };
++
++  enum class ServiceState {
++    kNotStarted,   // Nothing running; the next request starts it.
++    kStarting,     // Looking for the CDM library; requests queue up.
++    kReady,        // |cdm_factory_| is usable.
++    kUnavailable,  // No CDM library on this image; nothing will ever work.
++  };
++
++  void OnCdmPathResolved(std::optional<base::FilePath> cdm_path);
++  void StartCdmService(const base::FilePath& cdm_path);
++  void CreateCdmOnFactory(PendingRequest request);
++  void OnCdmCreated(
++      PendingRequest request,
++      mojo::PendingRemote<media::mojom::ContentDecryptionModule> created_cdm,
++      media::mojom::CdmContextPtr cdm_context,
++      media::CreateCdmStatus status);
++
++  void OnCdmServiceDisconnected();
++  void OnArcCdmDisconnected(mojo::ReceiverId id);
++  void RemoveArcCdm(mojo::ReceiverId id);
++
++  void FlushPendingRequests(mojom::CdmStatus failure_status);
++
++  const raw_ptr<ArcBridgeService>
++      arc_bridge_service_;  // Owned by ArcServiceManager.
++
++  // Where the CDM keeps its device certificate and persistent licenses.
++  const base::FilePath storage_dir_;
++
++  ServiceState state_ = ServiceState::kNotStarted;
++  std::optional<base::FilePath> cdm_path_;
++  std::vector<PendingRequest> pending_requests_;
++
++  // CDM service process deaths with no CDM successfully created in between.
++  // See OnCdmServiceDisconnected().
++  int consecutive_service_failures_ = 0;
++
++  // Outlives the CDM service connection: it owns the storage, which has to
++  // survive a CDM process restart.
++  std::unique_ptr<ArcCdmFrameInterfaces> frame_interfaces_;
++
++  // The broker remote is what keeps the utility process alive.
++  mojo::Remote<media::mojom::CdmServiceBroker> cdm_service_broker_;
++  mojo::Remote<media::mojom::CdmService> cdm_service_;
++  mojo::Remote<media::mojom::CdmFactory> cdm_factory_;
++
++  mojo::UniqueAssociatedReceiverSet<mojom::Cdm> cdm_receivers_;
++
++  base::WeakPtrFactory<ArcCdmBridge> weak_factory_{this};
++};
++
++}  // namespace arc
++
++#endif  // CHROME_BROWSER_ASH_ARC_CDM_ARC_CDM_BRIDGE_H_
+--- a/chrome/browser/ash/arc/cdm/arc_cdm_frame_interfaces.cc
++++ b/chrome/browser/ash/arc/cdm/arc_cdm_frame_interfaces.cc
+@@ -0,0 +1,124 @@
++// Copyright 2026 The FydeOS Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ash/arc/cdm/arc_cdm_frame_interfaces.h"
++
++#include <utility>
++#include <vector>
++
++#include "base/logging.h"
++#include "url/gurl.h"
++#include "url/origin.h"
++
++namespace arc {
++
++namespace {
++
++// There is no ARC document, so the CDM gets a fixed synthetic origin. It is
++// only used for crash/UKM attribution here -- ARC's persistent state is keyed
++// on the storage directory ArcCdmStorage owns, not on this. ".invalid" is
++// reserved by RFC 2606, so this can never collide with a real site.
++constexpr char kArcCdmOrigin[] = "https://arc-widevine.fydeos.invalid";
++
++}  // namespace
++
++ArcCdmFrameInterfaces::ArcCdmFrameInterfaces(const base::FilePath& storage_dir)
++    : storage_(storage_dir) {}
++
++ArcCdmFrameInterfaces::~ArcCdmFrameInterfaces() = default;
++
++mojo::PendingRemote<media::mojom::FrameInterfaceFactory>
++ArcCdmFrameInterfaces::BindNewPipeAndPassRemote() {
++  mojo::PendingRemote<media::mojom::FrameInterfaceFactory> remote;
++  receivers_.Add(this, remote.InitWithNewPipeAndPassReceiver());
++  return remote;
++}
++
++void ArcCdmFrameInterfaces::CreateProvisionFetcher(
++    mojo::PendingReceiver<media::mojom::ProvisionFetcher> receiver) {
++  // ProvisionFetcher is for the Android and Fuchsia CDMs, which fetch
++  // provisioning over a host-supplied URL loader. The library CDM provisions
++  // itself through ordinary session messages (kIndividualizationRequest), which
++  // the Android side already forwards, so nothing needs to be bound here.
++  DVLOG(1) << "ArcCdm: ProvisionFetcher requested; not provided";
++}
++
++void ArcCdmFrameInterfaces::CreateCdmStorage(
++    mojo::PendingReceiver<media::mojom::CdmStorage> receiver) {
++  storage_.Bind(std::move(receiver));
++}
++
++void ArcCdmFrameInterfaces::GetCdmOrigin(GetCdmOriginCallback callback) {
++  std::move(callback).Run(url::Origin::Create(GURL(kArcCdmOrigin)));
++}
++
++void ArcCdmFrameInterfaces::BindEmbedderReceiver(
++    mojo::GenericPendingReceiver receiver) {
++  if (auto output_protection = receiver.As<media::mojom::OutputProtection>()) {
++    output_protection_receivers_.Add(this, std::move(output_protection));
++    return;
++  }
++  if (auto document_service = receiver.As<media::mojom::CdmDocumentService>()) {
++    document_service_receivers_.Add(this, std::move(document_service));
++    return;
++  }
++  // Notably includes ukm::mojom::UkmRecorderFactory, which MojoCdmHelper asks
++  // for in its constructor. Dropping it leaves the CDM's UKM records going
++  // nowhere, which is fine; the remote stays bound so nothing blocks on it.
++  DVLOG(1) << "ArcCdm: unhandled embedder interface "
++           << receiver.interface_name().value_or("<unknown>");
++}
++
++void ArcCdmFrameInterfaces::QueryStatus(QueryStatusCallback callback) {
++  // STUB -- this enforces no output protection whatsoever, and is not a claim
++  // that any is in place. We report "no output links connected", which is the
++  // permissive answer: with no links there is nothing whose protection state
++  // could fail a policy check. This is only defensible because the whole path
++  // is L3/software (see arc_cdm_bridge.h); an L1 path would have to query the
++  // real display state instead.
++  std::move(callback).Run(
++      /*success=*/true,
++      /*link_mask=*/
++      static_cast<uint32_t>(media::mojom::OutputProtection::LinkType::NONE),
++      /*protection_mask=*/0);
++}
++
++void ArcCdmFrameInterfaces::EnableProtection(
++    uint32_t desired_protection_mask,
++    EnableProtectionCallback callback) {
++  // We cannot actually turn on HDCP, so say so rather than pretending. A
++  // license that demands output protection will then be refused, which is the
++  // correct outcome for an L3 path.
++  const bool nothing_requested = desired_protection_mask == 0;
++  LOG_IF(WARNING, !nothing_requested)
++      << "ArcCdm: CDM asked for output protection mask "
++      << desired_protection_mask << "; not supported on this path";
++  std::move(callback).Run(nothing_requested);
++}
++
++void ArcCdmFrameInterfaces::ChallengePlatform(
++    const std::string& service_id,
++    const std::string& challenge,
++    ChallengePlatformCallback callback) {
++  // Platform verification is the root of trust for the L1/OEMCrypto path,
++  // which this deliberately is not.
++  DVLOG(1) << "ArcCdm: ChallengePlatform not supported";
++  std::move(callback).Run(/*success=*/false, /*signed_data=*/"",
++                          /*signed_data_signature=*/"",
++                          /*platform_key_certificate=*/"");
++}
++
++void ArcCdmFrameInterfaces::GetStorageId(uint32_t version,
++                                         GetStorageIdCallback callback) {
++  // No storage ID: licenses simply will not be bound to one.
++  DVLOG(1) << "ArcCdm: no storage ID for version " << version;
++  std::move(callback).Run(version, std::vector<uint8_t>());
++}
++
++void ArcCdmFrameInterfaces::IsVerifiedAccessEnabled(
++    IsVerifiedAccessEnabledCallback callback) {
++  std::move(callback).Run(false);
++}
++
++}  // namespace arc
+--- a/chrome/browser/ash/arc/cdm/arc_cdm_frame_interfaces.h
++++ b/chrome/browser/ash/arc/cdm/arc_cdm_frame_interfaces.h
+@@ -0,0 +1,83 @@
++// Copyright 2026 The FydeOS Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_ASH_ARC_CDM_ARC_CDM_FRAME_INTERFACES_H_
++#define CHROME_BROWSER_ASH_ARC_CDM_ARC_CDM_FRAME_INTERFACES_H_
++
++#include <stdint.h>
++
++#include <string>
++
++#include "base/files/file_path.h"
++#include "chrome/browser/ash/arc/cdm/arc_cdm_storage.h"
++#include "media/mojo/mojom/cdm_document_service.mojom.h"
++#include "media/mojo/mojom/frame_interface_factory.mojom.h"
++#include "media/mojo/mojom/output_protection.mojom.h"
++#include "media/mojo/mojom/provision_fetcher.mojom.h"
++#include "mojo/public/cpp/bindings/generic_pending_receiver.h"
++#include "mojo/public/cpp/bindings/pending_receiver.h"
++#include "mojo/public/cpp/bindings/pending_remote.h"
++#include "mojo/public/cpp/bindings/receiver_set.h"
++
++namespace arc {
++
++// The browser-side services the library CDM expects from whoever asked for it.
++// For web playback these come from MediaInterfaceProxy and are bound to a
++// RenderFrameHost; ARC has no frame, so this stands in for one.
++//
++// Of the four, only storage is real:
++//   - CdmStorage       -> ArcCdmStorage, a directory in the profile.
++//   - GetCdmOrigin     -> a fixed synthetic origin (there is no ARC document).
++//   - OutputProtection -> a stub that enforces NOTHING. See QueryStatus().
++//   - CdmDocumentService -> a stub: no Verified Access, no storage ID.
++//
++// Lives on the UI thread.
++class ArcCdmFrameInterfaces : public media::mojom::FrameInterfaceFactory,
++                              public media::mojom::OutputProtection,
++                              public media::mojom::CdmDocumentService {
++ public:
++  explicit ArcCdmFrameInterfaces(const base::FilePath& storage_dir);
++
++  ArcCdmFrameInterfaces(const ArcCdmFrameInterfaces&) = delete;
++  ArcCdmFrameInterfaces& operator=(const ArcCdmFrameInterfaces&) = delete;
++
++  ~ArcCdmFrameInterfaces() override;
++
++  mojo::PendingRemote<media::mojom::FrameInterfaceFactory>
++  BindNewPipeAndPassRemote();
++
++  // media::mojom::FrameInterfaceFactory:
++  void CreateProvisionFetcher(
++      mojo::PendingReceiver<media::mojom::ProvisionFetcher> receiver) override;
++  void CreateCdmStorage(
++      mojo::PendingReceiver<media::mojom::CdmStorage> receiver) override;
++  void GetCdmOrigin(GetCdmOriginCallback callback) override;
++  void BindEmbedderReceiver(mojo::GenericPendingReceiver receiver) override;
++
++  // media::mojom::OutputProtection:
++  void QueryStatus(QueryStatusCallback callback) override;
++  void EnableProtection(uint32_t desired_protection_mask,
++                        EnableProtectionCallback callback) override;
++
++  // media::mojom::CdmDocumentService:
++  void ChallengePlatform(const std::string& service_id,
++                         const std::string& challenge,
++                         ChallengePlatformCallback callback) override;
++  void GetStorageId(uint32_t version, GetStorageIdCallback callback) override;
++  void IsVerifiedAccessEnabled(
++      IsVerifiedAccessEnabledCallback callback) override;
++
++ private:
++  ArcCdmStorage storage_;
++
++  mojo::ReceiverSet<media::mojom::FrameInterfaceFactory> receivers_;
++  mojo::ReceiverSet<media::mojom::OutputProtection>
++      output_protection_receivers_;
++  mojo::ReceiverSet<media::mojom::CdmDocumentService>
++      document_service_receivers_;
++};
++
++}  // namespace arc
++
++#endif  // CHROME_BROWSER_ASH_ARC_CDM_ARC_CDM_FRAME_INTERFACES_H_
+--- a/chrome/browser/ash/arc/cdm/arc_cdm_storage.cc
++++ b/chrome/browser/ash/arc/cdm/arc_cdm_storage.cc
+@@ -0,0 +1,193 @@
++// Copyright 2026 The FydeOS Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ash/arc/cdm/arc_cdm_storage.h"
++
++#include <stdint.h>
++
++#include <optional>
++#include <utility>
++#include <vector>
++
++#include "base/files/file_util.h"
++#include "base/files/important_file_writer.h"
++#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
++#include "base/logging.h"
++#include "base/strings/string_util.h"
++#include "base/task/thread_pool.h"
++#include "mojo/public/cpp/bindings/pending_associated_remote.h"
++
++namespace arc {
++
++namespace {
++
++// Long enough for anything the CDM actually uses; short enough that a bogus
++// name from a compromised CDM process cannot blow past PATH_MAX.
++constexpr size_t kMaxFileNameLength = 256;
++
++// Same restrictions content::CdmStorageImpl enforces: the name has to stay a
++// single file inside our directory, and a leading underscore is reserved.
++bool IsValidCdmFileName(const std::string& name) {
++  if (name.empty() || name.size() > kMaxFileNameLength) {
++    return false;
++  }
++  if (!base::IsStringASCII(name)) {
++    return false;
++  }
++  if (name[0] == '_' || name[0] == '.') {
++    return false;
++  }
++  return name.find('/') == std::string::npos &&
++         name.find('\\') == std::string::npos;
++}
++
++// ---------------------------------------------------------------------------
++// Everything below runs on the blocking file sequence.
++
++bool EnsureStorageDirectory(const base::FilePath& dir) {
++  return base::CreateDirectory(dir);
++}
++
++std::optional<std::vector<uint8_t>> ReadFileOnFileSequence(
++    const base::FilePath& path) {
++  // "File does not exist" is not an error: the CDM reads before it has ever
++  // written, and the contract says that returns success plus no data.
++  if (!base::PathExists(path)) {
++    return std::vector<uint8_t>();
++  }
++  return base::ReadFileToBytes(path);
++}
++
++bool WriteFileOnFileSequence(const base::FilePath& path,
++                             const std::vector<uint8_t>& data) {
++  // An empty write means "delete", per the mojom.
++  if (data.empty()) {
++    return base::DeleteFile(path);
++  }
++  // Atomic, so a crash mid-write cannot leave the CDM with a half-written
++  // device certificate that it would then have to re-provision around.
++  return base::ImportantFileWriter::WriteFileAtomically(
++      path, std::string_view(reinterpret_cast<const char*>(data.data()),
++                             data.size()));
++}
++
++// ---------------------------------------------------------------------------
++
++// One open file. Owned by ArcCdmStorage's UniqueAssociatedReceiverSet, so it
++// dies when the CDM drops its end of the pipe.
++class ArcCdmFile : public media::mojom::CdmFile {
++ public:
++  ArcCdmFile(const base::FilePath& path,
++             scoped_refptr<base::SequencedTaskRunner> file_task_runner,
++             base::ScopedClosureRunner on_destroyed)
++      : path_(path),
++        file_task_runner_(std::move(file_task_runner)),
++        on_destroyed_(std::move(on_destroyed)) {}
++
++  ArcCdmFile(const ArcCdmFile&) = delete;
++  ArcCdmFile& operator=(const ArcCdmFile&) = delete;
++
++  ~ArcCdmFile() override = default;
++
++  // media::mojom::CdmFile:
++  void Read(ReadCallback callback) override {
++    file_task_runner_->PostTaskAndReplyWithResult(
++        FROM_HERE, base::BindOnce(&ReadFileOnFileSequence, path_),
++        base::BindOnce(&ArcCdmFile::OnReadDone, weak_factory_.GetWeakPtr(),
++                       std::move(callback)));
++  }
++
++  void Write(const std::vector<uint8_t>& data,
++             WriteCallback callback) override {
++    file_task_runner_->PostTaskAndReplyWithResult(
++        FROM_HERE, base::BindOnce(&WriteFileOnFileSequence, path_, data),
++        base::BindOnce(&ArcCdmFile::OnWriteDone, weak_factory_.GetWeakPtr(),
++                       std::move(callback)));
++  }
++
++ private:
++  void OnReadDone(ReadCallback callback,
++                  std::optional<std::vector<uint8_t>> data) {
++    if (!data.has_value()) {
++      LOG(ERROR) << "ArcCdmStorage: failed to read " << path_;
++      std::move(callback).Run(media::mojom::CdmFile::Status::kFailure, {});
++      return;
++    }
++    std::move(callback).Run(media::mojom::CdmFile::Status::kSuccess,
++                            std::move(data).value());
++  }
++
++  void OnWriteDone(WriteCallback callback, bool success) {
++    if (!success) {
++      LOG(ERROR) << "ArcCdmStorage: failed to write " << path_;
++    }
++    std::move(callback).Run(success ? media::mojom::CdmFile::Status::kSuccess
++                                    : media::mojom::CdmFile::Status::kFailure);
++  }
++
++  const base::FilePath path_;
++  const scoped_refptr<base::SequencedTaskRunner> file_task_runner_;
++  base::ScopedClosureRunner on_destroyed_;
++
++  base::WeakPtrFactory<ArcCdmFile> weak_factory_{this};
++};
++
++}  // namespace
++
++ArcCdmStorage::ArcCdmStorage(const base::FilePath& storage_dir)
++    : storage_dir_(storage_dir),
++      file_task_runner_(base::ThreadPool::CreateSequencedTaskRunner(
++          {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
++           base::TaskShutdownBehavior::BLOCK_SHUTDOWN})) {
++  file_task_runner_->PostTask(
++      FROM_HERE, base::BindOnce(base::IgnoreResult(&EnsureStorageDirectory),
++                                storage_dir_));
++}
++
++ArcCdmStorage::~ArcCdmStorage() = default;
++
++void ArcCdmStorage::Bind(
++    mojo::PendingReceiver<media::mojom::CdmStorage> receiver) {
++  receivers_.Add(this, std::move(receiver));
++}
++
++void ArcCdmStorage::Open(const std::string& file_name, OpenCallback callback) {
++  DVLOG(2) << __func__ << ": " << file_name;
++
++  if (!IsValidCdmFileName(file_name)) {
++    LOG(ERROR) << "ArcCdmStorage: rejected file name";
++    std::move(callback).Run(media::mojom::CdmStorage::Status::kFailure,
++                            mojo::NullAssociatedRemote());
++    return;
++  }
++
++  if (!open_files_.insert(file_name).second) {
++    DVLOG(1) << "ArcCdmStorage: " << file_name << " already open";
++    std::move(callback).Run(media::mojom::CdmStorage::Status::kInUse,
++                            mojo::NullAssociatedRemote());
++    return;
++  }
++
++  auto file = std::make_unique<ArcCdmFile>(
++      storage_dir_.AppendASCII(file_name), file_task_runner_,
++      base::ScopedClosureRunner(base::BindOnce(&ArcCdmStorage::OnFileClosed,
++                                               weak_factory_.GetWeakPtr(),
++                                               file_name)));
++
++  // The endpoint is unassociated until it is sent below, at which point mojo
++  // associates it with the pipe this Open() arrived on.
++  mojo::PendingAssociatedRemote<media::mojom::CdmFile> remote;
++  file_receivers_.Add(std::move(file),
++                      remote.InitWithNewEndpointAndPassReceiver());
++  std::move(callback).Run(media::mojom::CdmStorage::Status::kSuccess,
++                          std::move(remote));
++}
++
++void ArcCdmStorage::OnFileClosed(const std::string& file_name) {
++  DVLOG(2) << __func__ << ": " << file_name;
++  open_files_.erase(file_name);
++}
++
++}  // namespace arc
+--- a/chrome/browser/ash/arc/cdm/arc_cdm_storage.h
++++ b/chrome/browser/ash/arc/cdm/arc_cdm_storage.h
+@@ -0,0 +1,72 @@
++// Copyright 2026 The FydeOS Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_ASH_ARC_CDM_ARC_CDM_STORAGE_H_
++#define CHROME_BROWSER_ASH_ARC_CDM_ARC_CDM_STORAGE_H_
++
++#include <set>
++#include <string>
++
++#include "base/files/file_path.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/task/sequenced_task_runner.h"
++#include "media/mojo/mojom/cdm_storage.mojom.h"
++#include "mojo/public/cpp/bindings/pending_receiver.h"
++#include "mojo/public/cpp/bindings/receiver_set.h"
++#include "mojo/public/cpp/bindings/unique_associated_receiver_set.h"
++
++namespace arc {
++
++// The persistent storage the library CDM uses for its device certificate and
++// for persistent licenses, backed by a plain directory under the user profile.
++//
++// Web playback gets this from content::CdmStorageImpl, which is keyed on a
++// RenderFrameHost and a storage bucket. ARC has neither, so it gets its own
++// directory instead. The consequence is that ARC provisions the CDM once, on
++// its own, separately from web playback -- and then reuses that provisioning
++// forever. Reusing it is the whole point: a CDM that cannot persist anything
++// re-provisions on every single playback, and repeated provisioning eventually
++// trips the per-device limits on Google's provisioning servers.
++//
++// One instance serves every CDM instance ARC creates: MojoCdmHelper opens a
++// fresh mojom::CdmStorage pipe for each cdm::FileIO, so the "is this file
++// already open" bookkeeping has to be shared across all of them.
++//
++// Lives on the UI thread. All file IO is posted to |file_task_runner_|.
++class ArcCdmStorage : public media::mojom::CdmStorage {
++ public:
++  explicit ArcCdmStorage(const base::FilePath& storage_dir);
++
++  ArcCdmStorage(const ArcCdmStorage&) = delete;
++  ArcCdmStorage& operator=(const ArcCdmStorage&) = delete;
++
++  ~ArcCdmStorage() override;
++
++  void Bind(mojo::PendingReceiver<media::mojom::CdmStorage> receiver);
++
++  // media::mojom::CdmStorage:
++  void Open(const std::string& file_name, OpenCallback callback) override;
++
++ private:
++  // Called when an ArcCdmFile handed out by Open() goes away, either because
++  // the CDM closed it or because the CDM process died.
++  void OnFileClosed(const std::string& file_name);
++
++  const base::FilePath storage_dir_;
++  const scoped_refptr<base::SequencedTaskRunner> file_task_runner_;
++
++  // File names currently handed out, to answer Open() with kInUse rather than
++  // letting two CdmFile handles interleave writes to the same file.
++  std::set<std::string> open_files_;
++
++  mojo::ReceiverSet<media::mojom::CdmStorage> receivers_;
++  mojo::UniqueAssociatedReceiverSet<media::mojom::CdmFile> file_receivers_;
++
++  base::WeakPtrFactory<ArcCdmStorage> weak_factory_{this};
++};
++
++}  // namespace arc
++
++#endif  // CHROME_BROWSER_ASH_ARC_CDM_ARC_CDM_STORAGE_H_
+--- a/chrome/browser/ash/arc/session/BUILD.gn
++++ b/chrome/browser/ash/arc/session/BUILD.gn
+@@ -24,6 +24,7 @@
+     "//chrome/browser/ash/arc/auth",
+     "//chrome/browser/ash/arc/bluetooth",
+     "//chrome/browser/ash/arc/boot_phase_monitor",
++    "//chrome/browser/ash/arc/cdm",
+     "//chrome/browser/ash/arc/enterprise",
+     "//chrome/browser/ash/arc/enterprise/cert_store",
+     "//chrome/browser/ash/arc/error_notification",
+--- a/chrome/browser/ash/arc/session/arc_service_launcher.cc
++++ b/chrome/browser/ash/arc/session/arc_service_launcher.cc
+@@ -30,6 +30,7 @@
+ #include "chrome/browser/ash/arc/auth/arc_auth_service.h"
+ #include "chrome/browser/ash/arc/bluetooth/arc_bluetooth_bridge.h"
+ #include "chrome/browser/ash/arc/boot_phase_monitor/arc_boot_phase_monitor_bridge.h"
++#include "chrome/browser/ash/arc/cdm/arc_cdm_bridge.h"
+ #include "chrome/browser/ash/arc/enterprise/arc_enterprise_reporting_service.h"
+ #include "chrome/browser/ash/arc/enterprise/cert_store/cert_store_service_factory.h"
+ #include "chrome/browser/ash/arc/error_notification/arc_error_notification_bridge.h"
+@@ -304,6 +305,7 @@
+   ArcBootErrorNotification::GetForBrowserContext(profile);
+   ArcBootPhaseMonitorBridge::GetForBrowserContext(profile);
+   ArcCameraBridge::GetForBrowserContext(profile);
++  ArcCdmBridge::GetForBrowserContext(profile);
+   ArcCrashCollectorBridge::GetForBrowserContext(profile);
+   ArcDigitalGoodsBridge::GetForBrowserContext(profile);
+   ArcDiskSpaceBridge::GetForBrowserContext(profile);
+@@ -505,6 +507,7 @@
+   ArcBootErrorNotification::EnsureFactoryBuilt();
+   ArcBootPhaseMonitorBridgeFactory::GetInstance();
+   ArcCameraBridge::EnsureFactoryBuilt();
++  ArcCdmBridge::EnsureFactoryBuilt();
+   ArcCrashCollectorBridge::EnsureFactoryBuilt();
+   ArcDigitalGoodsBridge::EnsureFactoryBuilt();
+   ArcDiskSpaceBridge::EnsureFactoryBuilt();
+--- a/chromeos/ash/experiences/arc/mojom/BUILD.gn
++++ b/chromeos/ash/experiences/arc/mojom/BUILD.gn
+@@ -21,6 +21,7 @@
+     "bluetooth.mojom",
+     "boot_phase_monitor.mojom",
+     "camera.mojom",
++    "cdm.mojom",
+     "chrome_feature_flags.mojom",
+     "compatibility_mode.mojom",
+     "crash_collector.mojom",
+--- a/chromeos/ash/experiences/arc/mojom/arc_bridge.mojom
++++ b/chromeos/ash/experiences/arc/mojom/arc_bridge.mojom
+@@ -16,6 +16,7 @@
+ import "chromeos/ash/experiences/arc/mojom/bluetooth.mojom";
+ import "chromeos/ash/experiences/arc/mojom/boot_phase_monitor.mojom";
+ import "chromeos/ash/experiences/arc/mojom/camera.mojom";
++import "chromeos/ash/experiences/arc/mojom/cdm.mojom";
+ import "chromeos/ash/experiences/arc/mojom/chrome_feature_flags.mojom";
+ import "chromeos/ash/experiences/arc/mojom/compatibility_mode.mojom";
+ import "chromeos/ash/experiences/arc/mojom/crash_collector.mojom";
+@@ -62,10 +63,10 @@
+ import "chromeos/ash/experiences/arc/mojom/webapk.mojom";
+ import "chromeos/components/payments/mojom/payment_app.mojom";
+ 
+-// Next MinVersion: 71
++// Next MinVersion: 72
+ // Deprecated method IDs: 101, 105, 109, 118, 121, 126, 132, 134, 136, 137, 141,
+ //                        147, 153, 154, 160, 165
+-// Next method ID: 176
++// Next method ID: 177
+ [Uuid="1defbc6a-5e24-46bd-9117-3b2f106d7e7a"]
+ interface ArcBridgeHost {
+   // Keep the entries alphabetical. In order to do so without breaking
+@@ -124,6 +125,10 @@
+   [MinVersion=46] OnCameraInstanceReady@151(
+       pending_remote<CameraInstance> instance_remote);
+ 
++  // Notifies Chrome that the CdmInstance interface is ready.
++  [MinVersion=71] OnCdmInstanceReady@176(
++      pending_remote<CdmInstance> instance_remote);
++
+   // Notifies Chrome that the ChromeFeatureFlagsInstance interface is ready.
+   [MinVersion=65] OnChromeFeatureFlagsInstanceReady@170(
+       pending_remote<ChromeFeatureFlagsInstance> instance_remote);
+--- a/chromeos/ash/experiences/arc/mojom/cdm.mojom
++++ b/chromeos/ash/experiences/arc/mojom/cdm.mojom
+@@ -0,0 +1,194 @@
++// Copyright 2026 The FydeOS Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Next MinVersion: 1
++
++// fydroid-rt: the Android <-> Chrome contract for Widevine content decryption.
++//
++// This is NOT the stock ARC++ Widevine path. That one (oemcrypto.mojom) hands
++// Android an arc.mojom.OemCryptoService to sit underneath Widevine's own
++// libwvdrmengine.so, and is backed by the ChromeOS cdm-oemcrypto daemon. Neither
++// piece exists here: libwvdrmengine.so is proprietary and not in our vendor
++// image, and this board has no CDM factory daemon (chromeos.cdm.mojom.
++// CdmFactoryDaemon proxies to one, so CreateFactory would return null).
++//
++// What the board DOES have is Chrome's library CDM,
++// /opt/google/chrome/WidevineCdm/_platform_specific/cros_*/libwidevinecdm.so,
++// the same L3 software CDM that serves web playback. So instead of putting a
++// crypto backend under an Android-side Widevine plugin, we put the WHOLE key
++// exchange on Chrome's side and leave Android with a thin DRM HAL that forwards.
++//
++//   Spotify -> MediaDrm/MediaCrypto
++//           -> android.hardware.drm AIDL service "widevine"  (Android)
++//           -> this interface
++//           -> media::CdmAdapter over libwidevinecdm.so       (Chrome)
++//
++// The shape deliberately mirrors chromeos.cdm.mojom.ContentDecryptionModule
++// (EME semantics), narrowed to what Android's IDrmPlugin/ICryptoPlugin needs, so
++// the Chrome side is mostly adaptation rather than new CDM logic.
++//
++// Scope: L3 / software decrypt only. There is no secure-buffer path here — a
++// SecureStop/secure-decode story would need the OEMCrypto route and real HW
++// backing. Audio (Spotify) and non-HW-restricted video work; content that
++// demands L1 will be refused by the license server, which is correct.
++
++module arc.mojom;
++
++// Mirrors Android's KeyType / EME session types. Persistent-usage-record
++// sessions are intentionally absent: they need SecureStop, which is L1 territory.
++[Extensible]
++enum CdmSessionType {
++  [Default] kTemporary,
++  kPersistentLicense,
++};
++
++// Mirrors EME MessageType. Android's KeyRequestType is derived from this on the
++// HAL side (kLicenseRequest -> INITIAL, kLicenseRenewal -> RENEWAL,
++// kLicenseRelease -> RELEASE, kIndividualizationRequest -> INITIAL with the
++// provisioning flag).
++[Extensible]
++enum CdmMessageType {
++  [Default] kLicenseRequest,
++  kLicenseRenewal,
++  kLicenseRelease,
++  kIndividualizationRequest,
++};
++
++// Result of a CDM operation. Maps onto the AIDL Status codes the DRM HAL
++// returns; kNeedsProvisioning is the one Android surfaces specially, as
++// ERROR_DRM_NOT_PROVISIONED, so the framework can run the provisioning flow.
++[Extensible]
++enum CdmStatus {
++  [Default] kSuccess,
++  kNotSupported,
++  kInvalidState,
++  kInvalidArgument,
++  kQuotaExceeded,
++  kNeedsProvisioning,
++  kSessionNotFound,
++  kDecryptError,
++  kFailed,
++};
++
++// Mirrors EME MediaKeyStatus / Android KeyStatusType.
++[Extensible]
++enum CdmKeyStatus {
++  [Default] kUsable,
++  kExpired,
++  kOutputRestricted,
++  kOutputDownscaled,
++  kStatusPending,
++  kReleased,
++  kInternalError,
++};
++
++[Extensible]
++enum CdmEncryptionScheme {
++  [Default] kUnencrypted,
++  kCenc,   // AES-CTR
++  kCbcs,   // AES-CBC with pattern
++};
++
++struct CdmKeyInfo {
++  array<uint8> key_id;
++  CdmKeyStatus status;
++};
++
++// One subsample of a protected buffer: |clear_bytes| plaintext followed by
++// |cipher_bytes| ciphertext. Matches Android's SubSample and EME's
++// SubsampleEntry.
++struct CdmSubsample {
++  uint32 clear_bytes;
++  uint32 cipher_bytes;
++};
++
++// cbcs pattern: |crypt_byte_block| encrypted 16-byte blocks followed by
++// |skip_byte_block| clear ones. Ignored for cenc.
++struct CdmEncryptionPattern {
++  uint32 crypt_byte_block;
++  uint32 skip_byte_block;
++};
++
++struct CdmDecryptConfig {
++  array<uint8> key_id;
++  array<uint8> iv;
++  CdmEncryptionScheme scheme;
++  array<CdmSubsample> subsamples;
++  CdmEncryptionPattern? pattern;
++};
++
++// Session events pushed from Chrome's CDM back to the Android HAL, which
++// re-emits them through IDrmPluginListener. Associated with its Cdm so ordering
++// against the request that caused them is preserved.
++interface CdmSessionClient {
++  // Carries a license request/renewal/release to be sent to the app's license
++  // server. The HAL completes the pending getKeyRequest with this.
++  OnSessionMessage@0(string session_id, CdmMessageType message_type,
++                     array<uint8> message);
++
++  // Key availability changed. |keys_info| is the full current set, not a delta.
++  OnSessionKeysChange@1(string session_id, bool has_additional_usable_key,
++                        array<CdmKeyInfo> keys_info);
++
++  // |new_expiry_time_sec| is seconds since the epoch; 0 means "never expires".
++  OnSessionExpirationUpdate@2(string session_id, double new_expiry_time_sec);
++
++  OnSessionClosed@3(string session_id);
++};
++
++// One CDM instance. Android opens one per MediaDrm session set; sessions within
++// it are addressed by the CDM's own string session ids, which the HAL maps to
++// the opaque byte-array session ids MediaDrm hands out.
++interface Cdm {
++  // Service certificate for privacy mode (Android:
++  // setPropertyByteArray("serviceCertificate")).
++  SetServerCertificate@0(array<uint8> certificate_data)
++      => (CdmStatus status);
++
++  // Android getKeyRequest() for a new session. |init_data| is the PSSH box.
++  // The generated request arrives via OnSessionMessage, not as a return value —
++  // the HAL correlates it by the session id returned here.
++  CreateSessionAndGenerateRequest@1(CdmSessionType session_type,
++                                    array<uint8> init_data)
++      => (CdmStatus status, string session_id);
++
++  // Android restoreKeys() for a persistent license.
++  LoadSession@2(CdmSessionType session_type, string session_id)
++      => (CdmStatus status);
++
++  // Android provideKeyResponse().
++  UpdateSession@3(string session_id, array<uint8> response)
++      => (CdmStatus status);
++
++  // Android closeSession().
++  CloseSession@4(string session_id) => (CdmStatus status);
++
++  // Android removeKeys().
++  RemoveSession@5(string session_id) => (CdmStatus status);
++
++  // Android ICryptoPlugin::decrypt(). Sample data crosses the bridge in the
++  // clear on the way back, which is why this path is L3-only: there is no
++  // secure buffer to decrypt into. Callers must keep buffers to media-sample
++  // size; this is not a bulk transfer channel.
++  Decrypt@6(string session_id, array<uint8> encrypted_data,
++            CdmDecryptConfig decrypt_config)
++      => (CdmStatus status, array<uint8> decrypted_data);
++};
++
++// Implemented in Chrome. Creates CDM instances over the library CDM.
++interface CdmHost {
++  // |key_system| is currently only "com.widevine.alpha". Fails with
++  // kNotSupported if the CDM library is missing or the key system is unknown.
++  CreateCdm@0(string key_system,
++              pending_associated_remote<CdmSessionClient> client,
++              pending_associated_receiver<Cdm> cdm)
++      => (CdmStatus status);
++};
++
++// Implemented in Android by the DRM HAL service. Mirrors the OemCryptoInstance
++// pattern: Chrome pushes the host remote in, Android keeps it for the life of
++// the connection.
++interface CdmInstance {
++  Init@0(pending_remote<CdmHost> host_remote) => ();
++};
+--- a/chromeos/ash/experiences/arc/session/arc_bridge_host_impl.cc
++++ b/chromeos/ash/experiences/arc/session/arc_bridge_host_impl.cc
+@@ -23,6 +23,7 @@
+ #include "chromeos/ash/experiences/arc/mojom/bluetooth.mojom.h"
+ #include "chromeos/ash/experiences/arc/mojom/boot_phase_monitor.mojom.h"
+ #include "chromeos/ash/experiences/arc/mojom/camera.mojom.h"
++#include "chromeos/ash/experiences/arc/mojom/cdm.mojom.h"
+ #include "chromeos/ash/experiences/arc/mojom/chrome_feature_flags.mojom.h"
+ #include "chromeos/ash/experiences/arc/mojom/compatibility_mode.mojom.h"
+ #include "chromeos/ash/experiences/arc/mojom/crash_collector.mojom.h"
+@@ -176,6 +177,11 @@
+   OnInstanceReady(arc_bridge_service_->camera(), std::move(camera_remote));
+ }
+ 
++void ArcBridgeHostImpl::OnCdmInstanceReady(
++    mojo::PendingRemote<mojom::CdmInstance> cdm_remote) {
++  OnInstanceReady(arc_bridge_service_->cdm(), std::move(cdm_remote));
++}
++
+ void ArcBridgeHostImpl::OnChromeFeatureFlagsInstanceReady(
+     mojo::PendingRemote<mojom::ChromeFeatureFlagsInstance>
+         chrome_feature_flags_remote) {
+--- a/chromeos/ash/experiences/arc/session/arc_bridge_host_impl.h
++++ b/chromeos/ash/experiences/arc/session/arc_bridge_host_impl.h
+@@ -78,6 +78,8 @@
+           boot_phase_monitor_remote) override;
+   void OnCameraInstanceReady(
+       mojo::PendingRemote<mojom::CameraInstance> camera_remote) override;
++  void OnCdmInstanceReady(
++      mojo::PendingRemote<mojom::CdmInstance> cdm_remote) override;
+   void OnChromeFeatureFlagsInstanceReady(
+       mojo::PendingRemote<mojom::ChromeFeatureFlagsInstance>
+           chrome_feature_flags_remote) override;
+--- a/chromeos/ash/experiences/arc/session/arc_bridge_service.h
++++ b/chromeos/ash/experiences/arc/session/arc_bridge_service.h
+@@ -43,6 +43,8 @@
+ class BootPhaseMonitorInstance;
+ class CameraHost;
+ class CameraInstance;
++class CdmHost;
++class CdmInstance;
+ class ChromeFeatureFlagsInstance;
+ class CastReceiverInstance;
+ class CompatibilityModeInstance;
+@@ -203,6 +205,7 @@
+   ConnectionHolder<mojom::CastReceiverInstance>* cast_receiver() {
+     return &cast_receiver_;
+   }
++  ConnectionHolder<mojom::CdmInstance, mojom::CdmHost>* cdm() { return &cdm_; }
+   ConnectionHolder<mojom::ChromeFeatureFlagsInstance>* chrome_feature_flags() {
+     return &chrome_feature_flags_;
+   }
+@@ -361,6 +364,7 @@
+       boot_phase_monitor_;
+   ConnectionHolder<mojom::CameraInstance, mojom::CameraHost> camera_;
+   ConnectionHolder<mojom::CastReceiverInstance> cast_receiver_;
++  ConnectionHolder<mojom::CdmInstance, mojom::CdmHost> cdm_;
+   ConnectionHolder<mojom::ChromeFeatureFlagsInstance> chrome_feature_flags_;
+   ConnectionHolder<mojom::CompatibilityModeInstance> compatibility_mode_;
+   ConnectionHolder<mojom::CrashCollectorInstance, mojom::CrashCollectorHost>
+--- a/media/mojo/clients/BUILD.gn
++++ b/media/mojo/clients/BUILD.gn
+@@ -16,6 +16,10 @@
+ 
+     # TODO(xhwang): Only allow //media/mojo/services:unit_tests
+     "//chrome/browser:*",
++
++    # ARC's Widevine bridge drives the library CDM's Decryptor from the
++    # browser process. See //chrome/browser/ash/arc/cdm.
++    "//chrome/browser/ash/arc/cdm",
+     "//chrome/browser/thumbnail/generator",
+     "//content/browser:*",
+     "//content/gpu:*",
+--- a/chromeos/ash/experiences/arc/session/arc_bridge_service.cc
++++ b/chromeos/ash/experiences/arc/session/arc_bridge_service.cc
+@@ -17,6 +17,7 @@
+ #include "chromeos/ash/experiences/arc/mojom/bluetooth.mojom.h"
+ #include "chromeos/ash/experiences/arc/mojom/boot_phase_monitor.mojom.h"
+ #include "chromeos/ash/experiences/arc/mojom/camera.mojom.h"
++#include "chromeos/ash/experiences/arc/mojom/cdm.mojom.h"
+ #include "chromeos/ash/experiences/arc/mojom/crash_collector.mojom.h"
+ #include "chromeos/ash/experiences/arc/mojom/crosh.mojom.h"
+ #include "chromeos/ash/experiences/arc/mojom/digital_goods.mojom.h"
+--- a/chromeos/ash/experiences/arc/test/fake_arc_bridge_host.cc
++++ b/chromeos/ash/experiences/arc/test/fake_arc_bridge_host.cc
+@@ -15,6 +15,7 @@
+ #include "chromeos/ash/experiences/arc/mojom/bluetooth.mojom.h"
+ #include "chromeos/ash/experiences/arc/mojom/boot_phase_monitor.mojom.h"
+ #include "chromeos/ash/experiences/arc/mojom/camera.mojom.h"
++#include "chromeos/ash/experiences/arc/mojom/cdm.mojom.h"
+ #include "chromeos/ash/experiences/arc/mojom/compatibility_mode.mojom.h"
+ #include "chromeos/ash/experiences/arc/mojom/crash_collector.mojom.h"
+ #include "chromeos/ash/experiences/arc/mojom/crosh.mojom.h"
+@@ -107,6 +108,9 @@
+ void FakeArcBridgeHost::OnCameraInstanceReady(
+     mojo::PendingRemote<mojom::CameraInstance> camera_remote) {}
+ 
++void FakeArcBridgeHost::OnCdmInstanceReady(
++    mojo::PendingRemote<mojom::CdmInstance> cdm_remote) {}
++
+ void FakeArcBridgeHost::OnChromeFeatureFlagsInstanceReady(
+     mojo::PendingRemote<mojom::ChromeFeatureFlagsInstance>
+         chrome_feature_flags_remote) {}
+--- a/chromeos/ash/experiences/arc/test/fake_arc_bridge_host.h
++++ b/chromeos/ash/experiences/arc/test/fake_arc_bridge_host.h
+@@ -52,6 +52,8 @@
+           boot_phase_monitor_remote) override;
+   void OnCameraInstanceReady(
+       mojo::PendingRemote<mojom::CameraInstance> camera_remote) override;
++  void OnCdmInstanceReady(
++      mojo::PendingRemote<mojom::CdmInstance> cdm_remote) override;
+   void OnChromeFeatureFlagsInstanceReady(
+       mojo::PendingRemote<mojom::ChromeFeatureFlagsInstance>
+           chrome_feature_flags_remote) override;

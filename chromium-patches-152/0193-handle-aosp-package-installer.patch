@@ -1,0 +1,34 @@
+--- a/chrome/browser/apps/app_service/publishers/arc_apps.cc
++++ b/chrome/browser/apps/app_service/publishers/arc_apps.cc
+@@ -1517,7 +1517,8 @@
+ 
+   // Package Installer is hidden from the launcher, search and management but
+   // should still handle intents.
+-  if (app_id == arc::kPackageInstallerAppId) {
++  if (app_id == arc::kPackageInstallerAppId ||
++      app_id == arc::kAOSPPackageInstallerAppId) {
+     app->handles_intents = true;
+   } else {
+     app->handles_intents = show;
+--- a/chrome/browser/ash/app_list/arc/arc_app_utils.cc
++++ b/chrome/browser/ash/app_list/arc/arc_app_utils.cc
+@@ -130,6 +130,7 @@
+     // ---***FYDEOS END***---
+     kAndroidClockAppId,    kSettingsAppId,  kAndroidFilesAppId,
+     kAndroidContactsAppId, kPlayGamesAppId, kPackageInstallerAppId,
++    kAOSPPackageInstallerAppId,
+     kARCGMSStubAppId, kFydeOSAppServiceAppId, kFydeOSPolicyManagerAppId};
+ 
+ // Returns true if |event_flags| came from a mouse or touch event.
+--- a/chromeos/ash/experiences/arc/app/arc_app_constants.h
++++ b/chromeos/ash/experiences/arc/app/arc_app_constants.h
+@@ -35,7 +35,8 @@
+ inline constexpr char kYoutubeMusicAppId[] = "hpdkdmlckojaocbedhffglopeafcgggc";
+ inline constexpr char kYoutubeMusicWebApkAppId[] =
+     "jcmmigapnpnikbmnjknhcoageaeinihi";
+-
++inline constexpr char kAOSPPackageInstallerAppId[] =
++    "donkcknnjnogfpgkflcpimonjlgeageh";
+ }  // namespace arc
+ 
+ #endif  // CHROMEOS_ASH_EXPERIENCES_ARC_APP_ARC_APP_CONSTANTS_H_
