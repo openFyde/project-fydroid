@@ -1,0 +1,130 @@
+Pick a VA-API render node that can initialize instead of nouveau.
+
+On the dual-GPU openfyde_iris laptops (Intel iGPU drives the panel, NVIDIA
+dGPU on nouveau), hardware video decode was off entirely: the GPU process
+logged "vaInitialize failed: resource allocation failed" at startup, and every
+ARC decoder initialization then failed with PLATFORM_FAILURE (KangTester:
+"Decoder init failed: c2.mojo-legacy.avc.decoder").
+
+VADisplayStateSingleton::PreSandboxInitialization only considers the render
+node matching gpu_info->active_gpu(), and GPUInfo reports the NVIDIA GPU as
+active even though Chrome renders on Intel. Processes without GPUInfo take
+libdrm's first device, which is also the NVIDIA one (drmGetDevices2 lists
+renderD129 10de:25a9 before renderD128 8086:46a3). Mesa's nouveau VA driver
+cannot initialize on Turing and newer, while iHD on the iGPU works
+(vainfo: renderD128 OK, renderD129 fails with the same error).
+
+The device loop now skips nouveau, falls back from the active-GPU match to any
+other usable GPU, and only uses nouveau when nothing else is available, so
+single-GPU and NVIDIA-only systems behave as before.
+
+Verified on .127 with the equivalent --hardware-video-device-path=/dev/dri/renderD128:
+ARC H.264 1280x720 and 854x480 decode through c2.mojo-legacy.avc.decoder into
+Android buffers, all frames delivered with picture content.
+
+--- src.orig/media/gpu/vaapi/vaapi_wrapper.cc
++++ src/media/gpu/vaapi/vaapi_wrapper.cc
+@@ -1662,36 +1662,78 @@
+     return;
+   }
+ 
+-  for (const drmDevicePtr& device : devices) {
+-    if (!device) {
+-      continue;
++  // FydeOS: on a laptop with an Intel iGPU and an NVIDIA dGPU on nouveau,
++  // GPUInfo reports the NVIDIA GPU as the active one and libdrm lists it first,
++  // so both the GPU process (active-GPU match) and processes without GPUInfo
++  // (first device) opened the nouveau render node. Mesa's nouveau VA driver
++  // cannot initialize there (Turing and newer have no nouveau gallium driver:
++  // "vaInitialize failed: resource allocation failed"), which disabled hardware
++  // video decode entirely, ARC's included, while the iGPU's driver works. Prefer
++  // any other usable GPU, and fall back to nouveau only when nothing else exists,
++  // so NVIDIA-only systems keep the previous behavior.
++  const auto is_nouveau = [](int fd) {
++    drmVersionPtr version = drmGetVersion(fd);
++    if (!version) {
++      return false;
+     }
+-    // Skip non-PCI devices.
+-    if (device->bustype != DRM_BUS_PCI) {
+-      continue;
+-    }
+-    // Skip devices without a render node
+-    if (!(device->available_nodes & (1u << DRM_NODE_RENDER))) {
+-      continue;
+-    }
+-    // If active gpu is specified, only check that device.
+-    if (gpu_info) {
+-      if (device->deviceinfo.pci->vendor_id !=
+-              gpu_info->active_gpu().vendor_id ||
+-          device->deviceinfo.pci->device_id !=
+-              gpu_info->active_gpu().device_id) {
++    std::string version_name(
++        version->name,
++        base::checked_cast<std::string::size_type>(version->name_len));
++    drmFreeVersion(version);
++    return base::EqualsCaseInsensitiveASCII(version_name, "nouveau");
++  };
++  // Returns the chosen render node, or an invalid FD. The caller stores it,
++  // because |drm_fd_| may only be written while |lock_| is held.
++  const auto pick_device = [&](bool match_active_gpu,
++                               bool allow_nouveau) -> base::ScopedFD {
++    for (const drmDevicePtr& device : devices) {
++      if (!device) {
+         continue;
+       }
+-    }
++      // Skip non-PCI devices.
++      if (device->bustype != DRM_BUS_PCI) {
++        continue;
++      }
++      // Skip devices without a render node
++      if (!(device->available_nodes & (1u << DRM_NODE_RENDER))) {
++        continue;
++      }
++      // If active gpu is specified, only check that device.
++      if (match_active_gpu && gpu_info) {
++        if (device->deviceinfo.pci->vendor_id !=
++                gpu_info->active_gpu().vendor_id ||
++            device->deviceinfo.pci->device_id !=
++                gpu_info->active_gpu().device_id) {
++          continue;
++        }
++      }
+ 
+-    // SAFETY: libdrm ensures that device->nodes is of size=DRM_NODE_MAX and
+-    // DRM_NODE_RENDER<DRM_NODE_MAX.
+-    base::FilePath dev_path(UNSAFE_BUFFERS(device->nodes[DRM_NODE_RENDER]));
+-    auto [drm_fd, should_skip] = LoadDrmFD(dev_path);
+-    if (drm_fd.is_valid() && !should_skip) {
+-      va_display_state.drm_fd_ = std::move(drm_fd);
+-      break;
++      // SAFETY: libdrm ensures that device->nodes is of size=DRM_NODE_MAX and
++      // DRM_NODE_RENDER<DRM_NODE_MAX.
++      base::FilePath dev_path(UNSAFE_BUFFERS(device->nodes[DRM_NODE_RENDER]));
++      auto [drm_fd, should_skip] = LoadDrmFD(dev_path);
++      if (!drm_fd.is_valid() || should_skip) {
++        continue;
++      }
++      if (!allow_nouveau && is_nouveau(drm_fd.get())) {
++        continue;
++      }
++      return std::move(drm_fd);
+     }
++    return base::ScopedFD();
++  };
++  base::ScopedFD render_node_fd =
++      pick_device(/*match_active_gpu=*/true, /*allow_nouveau=*/false);
++  if (!render_node_fd.is_valid()) {
++    render_node_fd =
++        pick_device(/*match_active_gpu=*/false, /*allow_nouveau=*/false);
++  }
++  if (!render_node_fd.is_valid()) {
++    render_node_fd =
++        pick_device(/*match_active_gpu=*/true, /*allow_nouveau=*/true);
++  }
++  if (render_node_fd.is_valid()) {
++    va_display_state.drm_fd_ = std::move(render_node_fd);
+   }
+ 
+   // Fallback to primary nodes if no render node is found.
