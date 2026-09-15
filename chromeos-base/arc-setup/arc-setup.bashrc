@@ -41,6 +41,12 @@ cros_post_src_prepare_arcplus() {
   # patchpanel did, and the container then had no network for the whole
   # session. Retry for up to 10 s instead.
   eapply ${ARC_BASHRC_FILESDIR}/009-wait-for-patchpanel-before-arc-network-startup.patch
+  # Render Android on an NVIDIA dGPU when NVK can drive it (Turing+ on nouveau),
+  # even when an Intel iGPU drives the panel and keeps Chrome. Emits
+  # drm.gpu.vendor_name=nouveau so Mesa EGL and minigbm gralloc both take the
+  # nouveau render node, plus ro.hardware.vulkan=nouveau and the zink props.
+  # Detected from sysfs, because arc-prepare-host-generated-dir has no /dev/dri.
+  eapply ${ARC_BASHRC_FILESDIR}/010-arc-render-android-on-nvk-dgpu.patch
   use arc_low_profile && eapply ${FILESDIR}/lowram_profile.patch
 }
 

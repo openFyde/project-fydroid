@@ -1,0 +1,82 @@
+Index: setup/arc_property_util.cc
+===================================================================
+--- setup.orig/arc_property_util.cc
++++ setup/arc_property_util.cc
+@@ -198,6 +198,64 @@
+   return value;
+ }
+ 
++// fydroid: on a dual-GPU laptop (Intel iGPU driving the panel plus an NVIDIA
++// dGPU), Chrome stays on the boot_vga GPU while Android renders on the NVIDIA
++// GPU, through zink on NVK. Android then needs to be pointed at that GPU
++// explicitly, because both Mesa's EGL and minigbm's gralloc otherwise take the
++// first render node, which is the iGPU:
++//   drm.gpu.vendor_name=nouveau  EGL (droid_open_device) and gralloc both pick
++//                                the nouveau render node;
++//   ro.hardware.vulkan=nouveau   zink and apps load NVK (vulkan.nouveau.so).
++// Chrome can import and scan out every buffer Android hands it, because
++// minigbm's nouveau backend allocates those buffers from the system dma-heap.
++//
++// NVK supports Turing and newer, on the in-kernel nouveau driver. Mesa checks
++// NOUVEAU_GETPARAM_CHIPSET_ID >= 0x160, but this tool runs in a minijail with
++// /sys and no /dev/dri, so the check is made from sysfs instead: the bound driver,
++// a render node, and the PCI device id (Turing starts at 0x1e00; Volta, Pascal
++// and older are all below it). Returns true, with the props appended, when such
++// a GPU is present.
++bool AppendNvkRenderGpuProperties(const base::FilePath& pci_devices_path,
++                                  std::string* dest) {
++  constexpr uint32_t kDisplayBaseClass = 0x03;
++  constexpr uint32_t kNvidiaVendorId = 0x10de;
++  constexpr uint32_t kFirstTuringDeviceId = 0x1e00;
++  base::FileEnumerator devices(pci_devices_path, /*recursive=*/false,
++                               base::FileEnumerator::DIRECTORIES);
++  for (base::FilePath dev = devices.Next(); !dev.empty();
++       dev = devices.Next()) {
++    const std::optional<uint32_t> device_class =
++        ReadPciSysfsU32(dev.Append("class"));
++    const std::optional<uint32_t> vendor = ReadPciSysfsU32(dev.Append("vendor"));
++    const std::optional<uint32_t> device = ReadPciSysfsU32(dev.Append("device"));
++    if (!device_class || (device_class.value() >> 16) != kDisplayBaseClass ||
++        vendor != kNvidiaVendorId || !device ||
++        device.value() < kFirstTuringDeviceId) {
++      continue;
++    }
++    base::FilePath driver;
++    if (!base::ReadSymbolicLink(dev.Append("driver"), &driver) ||
++        driver.BaseName().value() != "nouveau") {
++      continue;
++    }
++    base::FileEnumerator render_nodes(dev.Append("drm"), /*recursive=*/false,
++                                      base::FileEnumerator::DIRECTORIES,
++                                      "renderD*");
++    if (render_nodes.Next().empty()) {
++      continue;
++    }
++    LOG(INFO) << "arc: rendering Android on NVIDIA GPU " << dev.BaseName()
++              << " (device 0x" << std::hex << device.value()
++              << ") through zink on NVK";
++    *dest += "ro.hardware.vulkan=nouveau\n";
++    *dest += "drm.gpu.vendor_name=nouveau\n";
++    *dest += "mesa.loader.driver.override=zink\n";
++    *dest += "mesa.libgl.kopper.disable=1\n";
++    return true;
++  }
++  return false;
++}
++
+ // fydroid: a single amd64 image ships on Intel, AMD and NVIDIA boards, so the
+ // ARC graphics properties must be chosen from the actual GPU at runtime rather
+ // than baked into build.prop. Find the primary GPU and map its vendor id to
+@@ -207,6 +265,12 @@
+ // in the ARC mesa build; nouveau GL is weak) on radv / nvk respectively.
+ void AppendGraphicsProperties(const base::FilePath& pci_devices_path,
+                               std::string* dest) {
++  // An NVK-capable NVIDIA GPU takes Android's rendering even when another GPU
++  // drives the panel; see AppendNvkRenderGpuProperties.
++  if (AppendNvkRenderGpuProperties(pci_devices_path, dest)) {
++    return;
++  }
++
+   // PCI base class 0x03 = display controllers. Subclass 0x00 is VGA-compatible
+   // (real HW and VMware svga report class 0x030000), 0x02 is a 3D controller, and
+   // 0x80 is "other" -- virtio-gpu reports 0x038000 and never claims the VGA
