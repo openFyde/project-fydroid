@@ -21,10 +21,52 @@ Index: setup/arc_property_util.cc
  };
  
  // The path in the chromeos-config database where Android properties will be
-@@ -172,6 +177,135 @@ bool IsForwardDeclaration(const std::str
+@@ -172,6 +177,196 @@ bool IsForwardDeclaration(const std::str
    return false;
  }
  
++// fydroid: Vulkan HAL variant for an Intel GPU, decided from its PCI device
++// id. anv ("intel") supports Gen9+ only; Gen7-8 uses the legacy intel_hasvk
++// HAL, and Gen4-6 has no Vulkan driver at all (returns nullptr -> leave
++// ro.hardware.vulkan to the image's vulkan.rc default, "cheets", which
++// resolves to no HAL). Both legacy sets are frozen hardware lists, generated
++// from mesa's include/pci_ids/{crocus,iris}_pci_ids.h, so an unknown (i.e.
++// future) Intel id correctly defaults to anv.
++const char* IntelVulkanProperty(uint32_t device_id) {
++  // Gen7 (Ivy Bridge, Bay Trail), Gen7.5 (Haswell) and Gen8 (Broadwell,
++  // Cherryview): vulkan.intel_hasvk.so.
++  static constexpr uint16_t kHasvkDeviceIds[] = {
++      0x0152, 0x0155, 0x0156, 0x0157, 0x015a, 0x0162, 0x0166, 0x016a, 0x0402,
++      0x0406, 0x040a, 0x040b, 0x040e, 0x0412, 0x0416, 0x041a, 0x041b, 0x041e,
++      0x0422, 0x0426, 0x042a, 0x042b, 0x042e, 0x0a02, 0x0a06, 0x0a0a, 0x0a0b,
++      0x0a0e, 0x0a12, 0x0a16, 0x0a1a, 0x0a1b, 0x0a1e, 0x0a22, 0x0a26, 0x0a2a,
++      0x0a2b, 0x0a2e, 0x0c02, 0x0c06, 0x0c0a, 0x0c0b, 0x0c0e, 0x0c12, 0x0c16,
++      0x0c1a, 0x0c1b, 0x0c1e, 0x0c22, 0x0c26, 0x0c2a, 0x0c2b, 0x0c2e, 0x0d02,
++      0x0d06, 0x0d0a, 0x0d0b, 0x0d0e, 0x0d12, 0x0d16, 0x0d1a, 0x0d1b, 0x0d1e,
++      0x0d22, 0x0d26, 0x0d2a, 0x0d2b, 0x0d2e, 0x0f31, 0x0f32, 0x0f33, 0x1602,
++      0x1606, 0x160a, 0x160b, 0x160d, 0x160e, 0x1612, 0x1616, 0x161a, 0x161b,
++      0x161d, 0x161e, 0x1622, 0x1626, 0x162a, 0x162b, 0x162d, 0x162e, 0x22b0,
++      0x22b1, 0x22b2, 0x22b3,
++  };
++  // Gen4-6 (i965/G4x/Ironlake/Sandy Bridge): no Vulkan HAL.
++  static constexpr uint16_t kNoVulkanDeviceIds[] = {
++      0x0042, 0x0046, 0x0102, 0x0106, 0x010a, 0x0112, 0x0116, 0x0122, 0x0126,
++      0x2972, 0x2982, 0x2992, 0x29a2, 0x2a02, 0x2a12, 0x2a42, 0x2e02, 0x2e12,
++      0x2e22, 0x2e32, 0x2e42, 0x2e92,
++  };
++  for (const uint16_t id : kHasvkDeviceIds) {
++    if (id == device_id) {
++      return "ro.hardware.vulkan=intel_hasvk\n";
++    }
++  }
++  for (const uint16_t id : kNoVulkanDeviceIds) {
++    if (id == device_id) {
++      return nullptr;
++    }
++  }
++  return "ro.hardware.vulkan=intel\n";
++}
++
 +// Reads a PCI sysfs attribute that holds a single integer, either hex
 +// (vendor/class = "0x8086") or decimal (boot_vga = "1"). Returns nullopt on any
 +// read/parse error.
@@ -61,11 +103,12 @@ Index: setup/arc_property_util.cc
 +  // subclass. Match on the base class, not the full VGA class, so paravirtual
 +  // GPUs (QEMU/virtio) are detected too, not only VGA devices.
 +  constexpr uint32_t kDisplayBaseClass = 0x03;
-+  constexpr char kIntelHasvkMarker[] = "/usr/share/arc-setup/intel_hasvk";
 +  base::FileEnumerator devices(pci_devices_path, /*recursive=*/false,
 +                               base::FileEnumerator::DIRECTORIES);
 +  std::optional<uint32_t> primary_vendor;        // GPU marked boot_vga=1.
++  std::optional<uint32_t> primary_device;
 +  std::optional<uint32_t> first_display_vendor;  // Fallback: first display GPU.
++  std::optional<uint32_t> first_display_device;
 +  for (base::FilePath dev = devices.Next(); !dev.empty();
 +       dev = devices.Next()) {
 +    const std::optional<uint32_t> device_class =
@@ -74,13 +117,16 @@ Index: setup/arc_property_util.cc
 +      continue;
 +    }
 +    const std::optional<uint32_t> vendor = ReadPciSysfsU32(dev.Append("vendor"));
++    const std::optional<uint32_t> device = ReadPciSysfsU32(dev.Append("device"));
 +    if (vendor && !first_display_vendor) {
 +      first_display_vendor = vendor;
++      first_display_device = device;
 +    }
 +    const std::optional<uint32_t> boot_vga =
 +        ReadPciSysfsU32(dev.Append("boot_vga"));
 +    if (boot_vga && boot_vga.value() == 1) {
 +      primary_vendor = vendor;
++      primary_device = device;
 +      break;
 +    }
 +  }
@@ -89,20 +135,35 @@ Index: setup/arc_property_util.cc
 +  // first/only display-class device.
 +  const std::optional<uint32_t> vendor_id =
 +      primary_vendor ? primary_vendor : first_display_vendor;
++  const std::optional<uint32_t> device_id =
++      primary_vendor ? primary_device : first_display_device;
 +  if (!vendor_id) {
 +    LOG(WARNING) << "arc: no display GPU found; leaving ARC graphics "
 +                    "properties unset";
 +    return;
 +  }
 +  switch (vendor_id.value()) {
-+    case 0x8086:  // Intel
-+      // Gen8+ (Skylake+) uses anv ("intel"); Gen4-7 (Haswell/Broadwell/Bay
-+      // Trail) uses the legacy intel_hasvk, flagged by the marker. GL
-+      // auto-detects crocus vs iris by PCI id, so no GL override is needed.
-+      *dest += base::PathExists(base::FilePath(kIntelHasvkMarker))
-+                   ? "ro.hardware.vulkan=intel_hasvk\n"
-+                   : "ro.hardware.vulkan=intel\n";
++    case 0x8086: {  // Intel
++      // GL needs no override: the container's mesa auto-detects crocus vs iris
++      // by PCI id inside one libgallium build. Only the Vulkan HAL is split
++      // (anv / hasvk / none), so pick it from the device id. This replaces the
++      // former build-time intel_hasvk marker (USE=video_cards_i965), which
++      // pinned every device of a multi-generation image (e.g. slim, which
++      // needs i965 in VIDEO_CARDS for Gen4-7) to hasvk -- wrong on Gen9+.
++      if (!device_id) {
++        // Unreadable device id (not expected): all current hardware is anv.
++        *dest += "ro.hardware.vulkan=intel\n";
++        break;
++      }
++      const char* vulkan_prop = IntelVulkanProperty(device_id.value());
++      if (vulkan_prop) {
++        *dest += vulkan_prop;
++      } else {
++        LOG(INFO) << "arc: Intel GPU " << std::hex << device_id.value()
++                  << " predates Vulkan; leaving ro.hardware.vulkan unset";
++      }
 +      break;
++    }
 +    case 0x1002:  // AMD
 +      *dest += "ro.hardware.vulkan=radeon\n";
 +      *dest += "mesa.loader.driver.override=zink\n";
@@ -157,7 +218,7 @@ Index: setup/arc_property_util.cc
  bool ExpandPropertyContents(const std::string& content,
                              brillo::CrosConfigInterface* config,
                              scoped_refptr<::dbus::Bus> bus,
-@@ -336,6 +470,13 @@ bool ExpandPropertyContents(const std::s
+@@ -336,6 +531,13 @@ bool ExpandPropertyContents(const std::s
        new_properties += extra_properties;
        modified_properties += extra_properties;
        break;
@@ -171,7 +232,7 @@ Index: setup/arc_property_util.cc
    }
  
    *expanded_content = new_properties;
-@@ -744,7 +885,7 @@ bool ExpandPropertyFiles(const base::Fil
+@@ -744,7 +946,7 @@ bool ExpandPropertyFiles(const base::Fil
         // PropertyLoadBootDefaults() tries to open it.
         {std::tuple<const char*, bool, ExtraProps>{"default.prop", true,
                                                    ExtraProps::kNone},
