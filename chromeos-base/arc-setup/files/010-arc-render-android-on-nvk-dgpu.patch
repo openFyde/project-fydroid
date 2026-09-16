@@ -2,7 +2,15 @@ Index: setup/arc_property_util.cc
 ===================================================================
 --- setup.orig/arc_property_util.cc
 +++ setup/arc_property_util.cc
-@@ -198,6 +198,64 @@
+@@ -23,6 +23,7 @@
+ #include <base/strings/string_number_conversions.h>
+ #include <base/strings/string_util.h>
+ #include <base/strings/stringprintf.h>
++#include <base/threading/platform_thread.h>
+ #include <base/time/time.h>
+ #include <brillo/cpuinfo.h>
+ #include <brillo/dbus/dbus_method_invoker.h>
+@@ -240,6 +241,110 @@
    return value;
  }
  
@@ -22,52 +30,98 @@ Index: setup/arc_property_util.cc
 +// /sys and no /dev/dri, so the check is made from sysfs instead: the bound driver,
 +// a render node, and the PCI device id (Turing starts at 0x1e00; Volta, Pascal
 +// and older are all below it). Returns true, with the props appended, when such
-+// a GPU is present.
++// a GPU is present and nouveau has claimed it.
 +bool AppendNvkRenderGpuProperties(const base::FilePath& pci_devices_path,
 +                                  std::string* dest) {
 +  constexpr uint32_t kDisplayBaseClass = 0x03;
 +  constexpr uint32_t kNvidiaVendorId = 0x10de;
 +  constexpr uint32_t kFirstTuringDeviceId = 0x1e00;
-+  base::FileEnumerator devices(pci_devices_path, /*recursive=*/false,
-+                               base::FileEnumerator::DIRECTORIES);
-+  for (base::FilePath dev = devices.Next(); !dev.empty();
-+       dev = devices.Next()) {
-+    const std::optional<uint32_t> device_class =
-+        ReadPciSysfsU32(dev.Append("class"));
-+    const std::optional<uint32_t> vendor = ReadPciSysfsU32(dev.Append("vendor"));
-+    const std::optional<uint32_t> device = ReadPciSysfsU32(dev.Append("device"));
-+    if (!device_class || (device_class.value() >> 16) != kDisplayBaseClass ||
-+        vendor != kNvidiaVendorId || !device ||
-+        device.value() < kFirstTuringDeviceId) {
-+      continue;
++  // ARC is set up a few seconds into boot when it starts before login, which
++  // can be before udev has loaded nouveau: on the openfyde_iris laptop the props
++  // were generated 5 s after boot and nouveau registered its render node at 9 s,
++  // so Android silently came up on the iGPU. Wait for an unclaimed candidate to
++  // be bound instead. Boards without such a GPU never wait.
++  constexpr base::TimeDelta kBindTimeout = base::Seconds(15);
++  constexpr base::TimeDelta kPollInterval = base::Milliseconds(100);
++  const base::TimeTicks start = base::TimeTicks::Now();
++  while (true) {
++    // Read before scanning: nouveau probes its PCI devices inside module init,
++    // so if the module was already "live" before a scan that still finds the
++    // GPU unclaimed, the probe has run and failed (missing GSP firmware,
++    // blacklisted, ...) and waiting longer only delays every ARC start. A
++    // built-in nouveau has no initstate and keeps the bounded wait.
++    std::string initstate;
++    const bool nouveau_loaded =
++        base::ReadFileToString(base::FilePath("/sys/module/nouveau/initstate"),
++                               &initstate) &&
++        base::TrimWhitespaceASCII(initstate, base::TRIM_ALL) == "live";
++    bool waiting_for_nouveau = false;
++    base::FileEnumerator devices(pci_devices_path, /*recursive=*/false,
++                                 base::FileEnumerator::DIRECTORIES);
++    for (base::FilePath dev = devices.Next(); !dev.empty();
++         dev = devices.Next()) {
++      const std::optional<uint32_t> device_class =
++          ReadPciSysfsU32(dev.Append("class"));
++      const std::optional<uint32_t> vendor =
++          ReadPciSysfsU32(dev.Append("vendor"));
++      const std::optional<uint32_t> device =
++          ReadPciSysfsU32(dev.Append("device"));
++      if (!device_class || (device_class.value() >> 16) != kDisplayBaseClass ||
++          vendor != kNvidiaVendorId || !device ||
++          device.value() < kFirstTuringDeviceId) {
++        continue;
++      }
++      base::FilePath driver;
++      if (!base::ReadSymbolicLink(dev.Append("driver"), &driver)) {
++        // Not claimed by any driver yet; nouveau may still be loading.
++        waiting_for_nouveau = true;
++        continue;
++      }
++      if (driver.BaseName().value() != "nouveau") {
++        // Claimed by something else (vfio-pci, a proprietary driver): not ours.
++        continue;
++      }
++      base::FileEnumerator render_nodes(dev.Append("drm"), /*recursive=*/false,
++                                        base::FileEnumerator::DIRECTORIES,
++                                        "renderD*");
++      if (render_nodes.Next().empty()) {
++        // Bound, but nouveau has not registered its DRM device yet.
++        waiting_for_nouveau = true;
++        continue;
++      }
++      LOG(INFO) << "arc: rendering Android on NVIDIA GPU " << dev.BaseName()
++                << " (device 0x" << std::hex << device.value() << std::dec
++                << ") through zink on NVK, after waiting "
++                << (base::TimeTicks::Now() - start).InMilliseconds()
++                << " ms for nouveau";
++      *dest += "ro.hardware.vulkan=nouveau\n";
++      *dest += "drm.gpu.vendor_name=nouveau\n";
++      *dest += "mesa.loader.driver.override=zink\n";
++      *dest += "mesa.libgl.kopper.disable=1\n";
++      return true;
 +    }
-+    base::FilePath driver;
-+    if (!base::ReadSymbolicLink(dev.Append("driver"), &driver) ||
-+        driver.BaseName().value() != "nouveau") {
-+      continue;
++    if (!waiting_for_nouveau) {
++      return false;
 +    }
-+    base::FileEnumerator render_nodes(dev.Append("drm"), /*recursive=*/false,
-+                                      base::FileEnumerator::DIRECTORIES,
-+                                      "renderD*");
-+    if (render_nodes.Next().empty()) {
-+      continue;
++    if (nouveau_loaded) {
++      LOG(WARNING) << "arc: an NVIDIA GPU is present but the loaded nouveau "
++                   << "did not make it usable; Android stays on the boot GPU";
++      return false;
 +    }
-+    LOG(INFO) << "arc: rendering Android on NVIDIA GPU " << dev.BaseName()
-+              << " (device 0x" << std::hex << device.value()
-+              << ") through zink on NVK";
-+    *dest += "ro.hardware.vulkan=nouveau\n";
-+    *dest += "drm.gpu.vendor_name=nouveau\n";
-+    *dest += "mesa.loader.driver.override=zink\n";
-+    *dest += "mesa.libgl.kopper.disable=1\n";
-+    return true;
++    if (base::TimeTicks::Now() - start >= kBindTimeout) {
++      LOG(WARNING) << "arc: an NVIDIA GPU is present but nouveau did not make "
++                   << "it usable within " << kBindTimeout.InSeconds()
++                   << " s; Android stays on the boot GPU";
++      return false;
++    }
++    base::PlatformThread::Sleep(kPollInterval);
 +  }
-+  return false;
 +}
 +
  // fydroid: a single amd64 image ships on Intel, AMD and NVIDIA boards, so the
  // ARC graphics properties must be chosen from the actual GPU at runtime rather
  // than baked into build.prop. Find the primary GPU and map its vendor id to
-@@ -207,6 +265,12 @@
+@@ -249,6 +354,12 @@
  // in the ARC mesa build; nouveau GL is weak) on radv / nvk respectively.
  void AppendGraphicsProperties(const base::FilePath& pci_devices_path,
                                std::string* dest) {
