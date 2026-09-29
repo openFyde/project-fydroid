@@ -205,10 +205,10 @@ def update_features_json(
 
 
 def normalize_fingerprint_brand(prop_path: Path) -> int:
-    """Rewrite `<key>.fingerprint=Fyde/...` to `<key>.fingerprint=google/...`.
+    """Rewrite `<key>.fingerprint=fyde/...` to `<key>.fingerprint=google/...`.
 
     OpenGApps' installer checks the brand portion of ro.build.fingerprint
-    (the slash-separated prefix). AOSP picks up our BUILD_BRAND as `Fyde`,
+    (the slash-separated prefix). The build emits BUILD_FINGERPRINT_BRAND `fyde`,
     which OpenGApps rejects. Replace only the brand prefix; the rest of
     the fingerprint (product/device/version/build-id/build-tags) is left
     intact so it still uniquely identifies this build.
@@ -216,11 +216,11 @@ def normalize_fingerprint_brand(prop_path: Path) -> int:
     Returns the number of lines rewritten.
     """
     text = prop_path.read_text(encoding="utf-8")
-    count = text.count("fingerprint=Fyde/")
+    count = text.count("fingerprint=fyde/")
     if count == 0:
         return 0
     prop_path.write_text(
-        text.replace("fingerprint=Fyde/", "fingerprint=google/"),
+        text.replace("fingerprint=fyde/", "fingerprint=google/"),
         encoding="utf-8",
     )
     return count
@@ -279,7 +279,7 @@ def copy_one(src: Path, dst: Path, src_root: Path) -> None:
     if dst.name == "build.prop" and synthesize_build_fingerprint(dst):
         suffix = "  [+ro.build.fingerprint]"
 
-    # Every *.prop: rewrite fingerprint brand `Fyde` -> `google` for OpenGApps.
+    # Every *.prop: rewrite fingerprint brand `fyde` -> `google` for OpenGApps.
     rewritten = normalize_fingerprint_brand(dst)
     if rewritten:
         suffix += f"  [fingerprint brand x{rewritten}]"
