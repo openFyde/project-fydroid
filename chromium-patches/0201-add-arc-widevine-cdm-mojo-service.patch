@@ -705,7 +705,7 @@ Index: src/chrome/browser/ash/arc/cdm/arc_cdm_bridge.cc
 ===================================================================
 --- /dev/null
 +++ src/chrome/browser/ash/arc/cdm/arc_cdm_bridge.cc
-@@ -0,0 +1,349 @@
+@@ -0,0 +1,358 @@
 +// Copyright 2026 The FydeOS Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -867,8 +867,9 @@ Index: src/chrome/browser/ash/arc/cdm/arc_cdm_bridge.cc
 +
 +  switch (state_) {
 +    case ServiceState::kUnavailable:
-+      // No CDM library in this image. Android degrades to "scheme
-+      // unsupported", which is what we want it to report.
++      // The library is present but unusable (see OnCdmServiceDisconnected).
++      // Android degrades to "scheme unsupported", which is what we want it
++      // to report.
 +      std::move(request.callback).Run(mojom::CdmStatus::kNotSupported);
 +      return;
 +    case ServiceState::kReady:
@@ -896,8 +897,16 @@ Index: src/chrome/browser/ash/arc/cdm/arc_cdm_bridge.cc
 +
 +void ArcCdmBridge::OnCdmPathResolved(std::optional<base::FilePath> cdm_path) {
 +  if (!cdm_path) {
-+    LOG(ERROR) << "ArcCdmBridge: no Widevine CDM library on this image";
-+    state_ = ServiceState::kUnavailable;
++    // Not latched. openfyde and FydeOS ship no bundled CDM: the user installs
++    // libwidevinecdm.so from OS Settings (enable_libwidevine) and ui-pre-start
++    // bind-mounts it into /opt/google/chrome/WidevineCdm, so the library can
++    // appear after this probe has already failed. Dropping back to kNotStarted
++    // makes the next CreateCdm() look again, which matters because the Android
++    // side drops its own "no CDM" verdict whenever a new CdmInstance connects
++    // (CdmBridge::cdmUnavailable) -- otherwise an ARC restart would keep asking
++    // a browser that had latched the answer for its whole lifetime.
++    LOG(ERROR) << "ArcCdmBridge: no Widevine CDM library found; will re-probe";
++    state_ = ServiceState::kNotStarted;
 +    FlushPendingRequests(mojom::CdmStatus::kNotSupported);
 +    return;
 +  }
@@ -1059,7 +1068,7 @@ Index: src/chrome/browser/ash/arc/cdm/arc_cdm_bridge.h
 ===================================================================
 --- /dev/null
 +++ src/chrome/browser/ash/arc/cdm/arc_cdm_bridge.h
-@@ -0,0 +1,148 @@
+@@ -0,0 +1,150 @@
 +// Copyright 2026 The FydeOS Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1159,7 +1168,9 @@ Index: src/chrome/browser/ash/arc/cdm/arc_cdm_bridge.h
 +    kNotStarted,   // Nothing running; the next request starts it.
 +    kStarting,     // Looking for the CDM library; requests queue up.
 +    kReady,        // |cdm_factory_| is usable.
-+    kUnavailable,  // No CDM library on this image; nothing will ever work.
++    kUnavailable,  // The library is there but unusable; see
++                   // OnCdmServiceDisconnected(). A merely *missing* library
++                   // does not land here -- it can be installed later.
 +  };
 +
 +  void OnCdmPathResolved(std::optional<base::FilePath> cdm_path);
