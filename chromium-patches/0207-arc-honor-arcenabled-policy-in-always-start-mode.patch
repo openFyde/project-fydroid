@@ -1,0 +1,143 @@
+Honor the ArcEnabled user policy in always-start mode (FYDE-616).
+
+fydroid boards run Chrome with
+--arc-start-mode=always-start-with-no-play-store (project-fydroid
+make.defaults), so ShouldArcAlwaysStart() is true and
+ArcPlayStoreEnabledPreferenceHandler::UpdateArcSessionManager() calls
+RequestEnable() no matter what "arc.enabled" says. That pref is exactly where
+the ArcEnabled user policy lands, so an administrator's ArcEnabled=false was
+ignored: ARC kept starting, and Android Settings / F-Droid stayed usable.
+
+Add arc::ShouldArcAlwaysStartForProfile(): ShouldArcAlwaysStart(), except
+false when "arc.enabled" is managed and false. Use it where the always-start
+mode overrides the pref:
+- the preference handler, which then takes the regular path and calls
+  RequestDisableWithArcDataRemoval() (what upstream does for the policy);
+  ARC stops at once on a live policy change, no re-login needed;
+- ArcAppListPrefs, so Android apps leave the launcher and shelf;
+- OS Settings external-storage and per-app-language sections.
+
+Accounts without the policy (local, guest, unmanaged) still always start.
+
+diff -ru src.orig/chrome/browser/ash/app_list/arc/arc_app_list_prefs.cc src/chrome/browser/ash/app_list/arc/arc_app_list_prefs.cc
+--- src.orig/chrome/browser/ash/app_list/arc/arc_app_list_prefs.cc	2026-10-09 12:13:23.693383229 +0800
++++ src/chrome/browser/ash/app_list/arc/arc_app_list_prefs.cc	2026-10-09 12:13:40.561796924 +0800
+@@ -258,7 +258,9 @@
+ // profile.  This can happen for if the user has opted in for the given profile,
+ // or when ARC always starts after login.
+ bool IsArcAndroidEnabledForProfile(const Profile* profile) {
+-  return arc::ShouldArcAlwaysStart() ||
++  // ---***FYDEOS BEGIN***---
++  return arc::ShouldArcAlwaysStartForProfile(profile) ||
++  // ---***FYDEOS END***---
+          arc::IsArcPlayStoreEnabledForProfile(profile);
+ }
+ 
+@@ -992,7 +994,9 @@
+ }
+ 
+ std::vector<std::string> ArcAppListPrefs::GetAppIds() const {
+-  if (arc::ShouldArcAlwaysStart())
++  // ---***FYDEOS BEGIN***---
++  if (arc::ShouldArcAlwaysStartForProfile(profile_))
++  // ---***FYDEOS END***---
+     return GetAppIdsNoArcEnabledCheck();
+ 
+   if (!IsArcAlive() || !IsArcAndroidEnabledForProfile(profile_)) {
+@@ -1282,8 +1286,12 @@
+   SetDefaultAppsFilterLevel();
+ 
+   // TODO(victorhsieh): Implement opt-in and opt-out.
+-  if (arc::ShouldArcAlwaysStart())
++  // ---***FYDEOS BEGIN***---
++  // Not for an ArcEnabled=false policy: drop the Android apps from the
++  // launcher and shelf like a regular opt-out does.
++  if (arc::ShouldArcAlwaysStartForProfile(profile_))
+     return;
++  // ---***FYDEOS END***---
+ 
+   if (enabled) {
+     NotifyRegisteredApps();
+diff -ru src.orig/chrome/browser/ash/arc/arc_util.cc src/chrome/browser/ash/arc/arc_util.cc
+--- src.orig/chrome/browser/ash/arc/arc_util.cc	2026-10-09 12:13:23.674382763 +0800
++++ src/chrome/browser/ash/arc/arc_util.cc	2026-10-09 12:13:40.559796875 +0800
+@@ -516,6 +516,19 @@
+   return profile->GetPrefs()->IsManagedPreference(prefs::kArcEnabled);
+ }
+ 
++// ---***FYDEOS BEGIN***---
++bool ShouldArcAlwaysStartForProfile(const Profile* profile) {
++  if (!ShouldArcAlwaysStart()) {
++    return false;
++  }
++  if (!profile || !IsArcAllowedForProfile(profile)) {
++    return true;
++  }
++  return !profile->GetPrefs()->IsManagedPreference(prefs::kArcEnabled) ||
++         profile->GetPrefs()->GetBoolean(prefs::kArcEnabled);
++}
++// ---***FYDEOS END***---
++
+ bool SetArcPlayStoreEnabledForProfile(Profile* profile, bool enabled) {
+   DCHECK(IsArcAllowedForProfile(profile));
+   if (IsArcPlayStoreEnabledPreferenceManagedForProfile(profile)) {
+diff -ru src.orig/chrome/browser/ash/arc/arc_util.h src/chrome/browser/ash/arc/arc_util.h
+--- src.orig/chrome/browser/ash/arc/arc_util.h	2026-10-09 12:13:23.668382617 +0800
++++ src/chrome/browser/ash/arc/arc_util.h	2026-10-09 12:13:40.559796875 +0800
+@@ -127,6 +127,16 @@
+ // the given |profile|.
+ bool IsArcPlayStoreEnabledPreferenceManagedForProfile(const Profile* profile);
+ 
++// ---***FYDEOS BEGIN***---
++// Profile-aware ShouldArcAlwaysStart(). fydroid boards run Chrome with
++// --arc-start-mode=always-start-with-no-play-store, which starts ARC
++// regardless of "arc.enabled". That pref is where the ArcEnabled user policy
++// lands, so a plain ShouldArcAlwaysStart() check silently overrides an
++// administrator's ArcEnabled=false. This returns false when the policy turned
++// ARC off for |profile|, so callers fall back to the regular pref-driven path.
++bool ShouldArcAlwaysStartForProfile(const Profile* profile);
++// ---***FYDEOS END***---
++
+ // Enables or disables Google Play Store on ARC. Currently, it is tied to
+ // ARC enabled state, too, so this also should trigger to enable or disable
+ // whole ARC system.
+diff -ru src.orig/chrome/browser/ash/arc/session/arc_play_store_enabled_preference_handler.cc src/chrome/browser/ash/arc/session/arc_play_store_enabled_preference_handler.cc
+--- src.orig/chrome/browser/ash/arc/session/arc_play_store_enabled_preference_handler.cc	2026-10-09 12:13:23.678382862 +0800
++++ src/chrome/browser/ash/arc/session/arc_play_store_enabled_preference_handler.cc	2026-10-09 12:13:40.559796875 +0800
+@@ -175,7 +175,10 @@
+         IsArcPlayStoreEnabledPreferenceManagedForProfile(profile_));
+   }
+ 
+-  if (ShouldArcAlwaysStart()) {
++  // ---***FYDEOS BEGIN***---
++  // An ArcEnabled=false policy must win over the always-start mode.
++  if (ShouldArcAlwaysStartForProfile(profile_)) {
++  // ---***FYDEOS END***---
+     arc_session_manager_->AllowActivation(
+         ArcSessionManager::AllowActivationReason::kAlwaysStartIsEnabled);
+     arc_session_manager_->RequestEnable();
+diff -ru src.orig/chrome/browser/ui/webui/ash/settings/os_settings_features_util.cc src/chrome/browser/ui/webui/ash/settings/os_settings_features_util.cc
+--- src.orig/chrome/browser/ui/webui/ash/settings/os_settings_features_util.cc	2026-10-09 12:13:23.688383107 +0800
++++ src/chrome/browser/ui/webui/ash/settings/os_settings_features_util.cc	2026-10-09 12:13:40.561796924 +0800
+@@ -65,7 +65,9 @@
+   return arc::IsArcPlayStoreEnabledForProfile(profile) ||
+          // Show external storage if ARC is supposed to always start, which is
+          // used in Tast tests with fake login.
+-         arc::ShouldArcAlwaysStart();
++         // ---***FYDEOS BEGIN***---
++         arc::ShouldArcAlwaysStartForProfile(profile);
++         // ---***FYDEOS END***---
+ }
+ 
+ bool IsAppRestoreAvailableForProfile(const Profile* profile) {
+@@ -75,7 +77,9 @@
+ 
+ bool IsPerAppLanguageEnabled(const Profile* profile) {
+   return base::FeatureList::IsEnabled(arc::kPerAppLanguage) &&
+-         (arc::ShouldArcAlwaysStart() ||
++         // ---***FYDEOS BEGIN***---
++         (arc::ShouldArcAlwaysStartForProfile(profile) ||
++         // ---***FYDEOS END***---
+           arc::IsArcPlayStoreEnabledForProfile(profile));
+ }
+ 
