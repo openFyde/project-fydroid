@@ -2,7 +2,7 @@ Index: src/chrome/browser/ash/arc/cdm/BUILD.gn
 ===================================================================
 --- /dev/null
 +++ src/chrome/browser/ash/arc/cdm/BUILD.gn
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,37 @@
 +# Copyright 2026 The FydeOS Authors
 +# Use of this source code is governed by a BSD-style license that can be
 +# found in the LICENSE file.
@@ -30,6 +30,7 @@ Index: src/chrome/browser/ash/arc/cdm/BUILD.gn
 +    "//chromeos/ash/experiences/arc/mojom",
 +    "//components/keyed_service/core",
 +    "//content/public/browser",
++    "//crypto",
 +    "//media",
 +    "//media:media_buildflags",
 +    "//media/mojo/clients",
@@ -43,13 +44,15 @@ Index: src/chrome/browser/ash/arc/cdm/DEPS
 ===================================================================
 --- /dev/null
 +++ src/chrome/browser/ash/arc/cdm/DEPS
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,9 @@
 +# The CDM library this bridge hands to ARC is the same one Chrome loads for web
 +# playback, and //chrome/common is what knows where it is (bundled vs. the
 +# version Component Update staged).
 +include_rules = [
 +  "+chrome/common/media/cdm_registration.h",
 +  "+third_party/widevine/cdm",
++  # SHA-256 for the deviceUniqueId token.
++  "+crypto",
 +]
 Index: src/chrome/browser/ash/arc/cdm/arc_cdm.cc
 ===================================================================
@@ -705,7 +708,7 @@ Index: src/chrome/browser/ash/arc/cdm/arc_cdm_bridge.cc
 ===================================================================
 --- /dev/null
 +++ src/chrome/browser/ash/arc/cdm/arc_cdm_bridge.cc
-@@ -0,0 +1,358 @@
+@@ -0,0 +1,431 @@
 +// Copyright 2026 The FydeOS Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -719,8 +722,12 @@ Index: src/chrome/browser/ash/arc/cdm/arc_cdm_bridge.cc
 +#include "base/no_destructor.h"
 +#include "base/task/sequenced_task_runner.h"
 +#include "base/task/thread_pool.h"
++#include "base/files/file_util.h"
++#include "base/files/important_file_writer.h"
++#include "base/unguessable_token.h"
 +#include "chrome/browser/ash/arc/cdm/arc_cdm.h"
 +#include "chromeos/ash/experiences/arc/arc_browser_context_keyed_service_factory_base.h"
++#include "crypto/sha2.h"
 +#include "chromeos/ash/experiences/arc/session/arc_bridge_service.h"
 +#include "content/public/browser/browser_context.h"
 +#include "content/public/browser/service_process_host.h"
@@ -793,6 +800,39 @@ Index: src/chrome/browser/ash/arc/cdm/arc_cdm_bridge.cc
 +  }
 +#endif
 +  return std::nullopt;
++}
++
++// The per-profile identity behind MediaDrm's deviceUniqueId, kept beside the
++// CDM's own files. The leading underscore is a name
++// ArcCdmStorage::IsValidCdmFileName() rejects, so the CDM can never open or
++// clobber it.
++//
++// Same properties as the CDM origin ID this started out using: a random
++// UnguessableToken created on first use, stable for the life of the profile,
++// never derived from hardware. Chrome's own origin-ID helper is Windows-only
++// in the build, and enabling it here meant patching three shared files for a
++// half-enabled subsystem, so we keep our own token instead.
++constexpr base::FilePath::CharType kDeviceIdFile[] =
++    FILE_PATH_LITERAL("_arc_device_id");
++
++// Runs on a blocking sequence. Hashed on the way out so apps never see the
++// token itself, and because deviceUniqueId is conventionally 32 bytes. Empty
++// on failure, which GetDeviceUniqueId() reports as kNotSupported: a value we
++// cannot reproduce next boot is worse than none, because Netflix derives its
++// ESN from it.
++std::vector<uint8_t> LoadOrCreateDeviceUniqueId(const base::FilePath& dir) {
++  const base::FilePath path = dir.Append(kDeviceIdFile);
++  std::string token;
++  if (!base::ReadFileToString(path, &token) || token.empty()) {
++    token = base::UnguessableToken::Create().ToString();
++    if (!base::CreateDirectory(dir) ||
++        !base::ImportantFileWriter::WriteFileAtomically(path, token)) {
++      LOG(ERROR) << "ArcCdmBridge: could not persist the device id";
++      return {};
++    }
++  }
++  const std::string digest = crypto::SHA256HashString(token);
++  return std::vector<uint8_t>(digest.begin(), digest.end());
 +}
 +
 +// Singleton factory for ArcCdmBridge.
@@ -893,6 +933,42 @@ Index: src/chrome/browser/ash/arc/cdm/arc_cdm_bridge.cc
 +      }
 +      return;
 +  }
++}
++
++void ArcCdmBridge::GetDeviceUniqueId(GetDeviceUniqueIdCallback callback) {
++  if (device_id_loaded_) {
++    ReplyWithDeviceUniqueId(std::move(callback));
++    return;
++  }
++  device_id_callbacks_.push_back(std::move(callback));
++  if (device_id_callbacks_.size() > 1) {
++    return;  // a load is already in flight; this one rides along
++  }
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++      base::BindOnce(&LoadOrCreateDeviceUniqueId, storage_dir_),
++      base::BindOnce(&ArcCdmBridge::OnDeviceUniqueIdLoaded,
++                     weak_factory_.GetWeakPtr()));
++}
++
++void ArcCdmBridge::OnDeviceUniqueIdLoaded(std::vector<uint8_t> device_id) {
++  device_unique_id_ = std::move(device_id);
++  device_id_loaded_ = true;
++  std::vector<GetDeviceUniqueIdCallback> callbacks =
++      std::move(device_id_callbacks_);
++  device_id_callbacks_.clear();
++  for (auto& callback : callbacks) {
++    ReplyWithDeviceUniqueId(std::move(callback));
++  }
++}
++
++void ArcCdmBridge::ReplyWithDeviceUniqueId(
++    GetDeviceUniqueIdCallback callback) {
++  if (device_unique_id_.empty()) {
++    std::move(callback).Run(mojom::CdmStatus::kNotSupported, {});
++    return;
++  }
++  std::move(callback).Run(mojom::CdmStatus::kSuccess, device_unique_id_);
 +}
 +
 +void ArcCdmBridge::OnCdmPathResolved(std::optional<base::FilePath> cdm_path) {
@@ -1068,7 +1144,7 @@ Index: src/chrome/browser/ash/arc/cdm/arc_cdm_bridge.h
 ===================================================================
 --- /dev/null
 +++ src/chrome/browser/ash/arc/cdm/arc_cdm_bridge.h
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,161 @@
 +// Copyright 2026 The FydeOS Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1145,6 +1221,7 @@ Index: src/chrome/browser/ash/arc/cdm/arc_cdm_bridge.h
 +                 mojo::PendingAssociatedRemote<mojom::CdmSessionClient> client,
 +                 mojo::PendingAssociatedReceiver<mojom::Cdm> cdm,
 +                 CreateCdmCallback callback) override;
++  void GetDeviceUniqueId(GetDeviceUniqueIdCallback callback) override;
 +
 +  static void EnsureFactoryBuilt();
 +
@@ -1174,6 +1251,8 @@ Index: src/chrome/browser/ash/arc/cdm/arc_cdm_bridge.h
 +  };
 +
 +  void OnCdmPathResolved(std::optional<base::FilePath> cdm_path);
++  void OnDeviceUniqueIdLoaded(std::vector<uint8_t> device_id);
++  void ReplyWithDeviceUniqueId(GetDeviceUniqueIdCallback callback);
 +  void StartCdmService(const base::FilePath& cdm_path);
 +  void CreateCdmOnFactory(PendingRequest request);
 +  void OnCdmCreated(
@@ -1193,6 +1272,14 @@ Index: src/chrome/browser/ash/arc/cdm/arc_cdm_bridge.h
 +
 +  // Where the CDM keeps its device certificate and persistent licenses.
 +  const base::FilePath storage_dir_;
++
++  // Answer for MediaDrm's getPropertyByteArray("deviceUniqueId"), loaded from
++  // storage_dir_ on first request; empty if it could not be derived. Loaded
++  // once and cached, because Netflix's ESN depends on it not changing between
++  // calls. Requests that arrive during the load queue in |device_id_callbacks_|.
++  std::vector<uint8_t> device_unique_id_;
++  bool device_id_loaded_ = false;
++  std::vector<GetDeviceUniqueIdCallback> device_id_callbacks_;
 +
 +  ServiceState state_ = ServiceState::kNotStarted;
 +  std::optional<base::FilePath> cdm_path_;
@@ -1223,7 +1310,7 @@ Index: src/chrome/browser/ash/arc/cdm/arc_cdm_frame_interfaces.cc
 ===================================================================
 --- /dev/null
 +++ src/chrome/browser/ash/arc/cdm/arc_cdm_frame_interfaces.cc
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,129 @@
 +// Copyright 2026 The FydeOS Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1275,8 +1362,13 @@ Index: src/chrome/browser/ash/arc/cdm/arc_cdm_frame_interfaces.cc
 +  storage_.Bind(std::move(receiver));
 +}
 +
++// static
++const char* ArcCdmFrameInterfaces::CdmOriginSpec() {
++  return kArcCdmOrigin;
++}
++
 +void ArcCdmFrameInterfaces::GetCdmOrigin(GetCdmOriginCallback callback) {
-+  std::move(callback).Run(url::Origin::Create(GURL(kArcCdmOrigin)));
++  std::move(callback).Run(url::Origin::Create(GURL(CdmOriginSpec())));
 +}
 +
 +void ArcCdmFrameInterfaces::BindEmbedderReceiver(
@@ -1352,7 +1444,7 @@ Index: src/chrome/browser/ash/arc/cdm/arc_cdm_frame_interfaces.h
 ===================================================================
 --- /dev/null
 +++ src/chrome/browser/ash/arc/cdm/arc_cdm_frame_interfaces.h
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,88 @@
 +// Copyright 2026 The FydeOS Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1407,6 +1499,11 @@ Index: src/chrome/browser/ash/arc/cdm/arc_cdm_frame_interfaces.h
 +      mojo::PendingReceiver<media::mojom::ProvisionFetcher> receiver) override;
 +  void CreateCdmStorage(
 +      mojo::PendingReceiver<media::mojom::CdmStorage> receiver) override;
++  // The fixed synthetic origin presented to the CDM. ArcCdmBridge looks the
++  // per-profile CDM origin ID up under this same origin, so keep one
++  // definition of it.
++  static const char* CdmOriginSpec();
++
 +  void GetCdmOrigin(GetCdmOriginCallback callback) override;
 +  void BindEmbedderReceiver(mojo::GenericPendingReceiver receiver) override;
 +
@@ -1803,12 +1900,12 @@ Index: src/chromeos/ash/experiences/arc/mojom/cdm.mojom
 ===================================================================
 --- /dev/null
 +++ src/chromeos/ash/experiences/arc/mojom/cdm.mojom
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,212 @@
 +// Copyright 2026 The FydeOS Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
-+// Next MinVersion: 1
++// Next MinVersion: 2
 +
 +// fydroid-rt: the Android <-> Chrome contract for Widevine content decryption.
 +//
@@ -1990,6 +2087,24 @@ Index: src/chromeos/ash/experiences/arc/mojom/cdm.mojom
 +              pending_associated_remote<CdmSessionClient> client,
 +              pending_associated_receiver<Cdm> cdm)
 +      => (CdmStatus status);
++
++  // A stable, opaque 32-byte identity for MediaDrm's
++  // getPropertyByteArray("deviceUniqueId"). Chrome answers with
++  // SHA-256 of the CDM origin ID it keeps for the fixed ARC origin, so the
++  // value never exposes Chrome's internal token and is not derived from
++  // hardware.
++  //
++  // Netflix derives its ESN from this, which is why it has to be *stable*:
++  // a value that changes makes the device re-register, and an unreadable one
++  // puts Netflix into StatusCode -1003 MSL_LEGACY_CRYPTO / -1033
++  // WIDEVINE_INITIAL_PROVISIONING_CHECK_FAILED — reported to the user,
++  // misleadingly, as "could not reach the Netflix service".
++  //
++  // Scope is (user profile x origin), not the device: a second profile gets a
++  // different value, and clearing CDM/site data or a powerwash resets it.
++  // Answers kNotSupported if the origin ID cannot be obtained.
++  [MinVersion=1] GetDeviceUniqueId@1()
++      => (CdmStatus status, array<uint8> device_unique_id);
 +};
 +
 +// Implemented in Android by the DRM HAL service. Mirrors the OemCryptoInstance
