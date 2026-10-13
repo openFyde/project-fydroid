@@ -1,0 +1,387 @@
+Offer hardware keys to the Android IME in Chrome OS text fields (FYDE-620).
+
+Upstream registers every ARC IME with a fixed "us" layout ("the feature is
+for tablet mode") and its engine answers kNotHandled to every key. With an
+Android IME such as Gboard selected in Chrome OS, it could only type through
+its own on-screen keyboard; a hardware keyboard in a Chrome field always
+produced US characters, whatever language the IME or Android's physical
+keyboard layout was set to. Inside Android apps the same IME and layout type
+Arabic, Cyrillic, AZERTY... correctly.
+
+Add InputMethodManagerInstance.DispatchKeyEvent (MinVersion 9): the ARC IME
+engine now offers each key to Android first. Android hands it to the active
+IME through the placeholder editor; the IME commits through the existing
+InputConnection, and the reply says whether it consumed the key. If not,
+Chrome OS handles it as before.
+
+- KeyEventData.scan_code carries the evdev code (from the DomCode), which
+  Android maps with its own keyboard layout.
+- Ctrl / Alt / Search shortcuts are never offered; AltGr is.
+- Keys the Android IME sends back itself (kPropertyFromVK) are never
+  offered: Gboard echoes every key-up to its editor, and forwarding those
+  looped at ~500 round trips a second.
+- The reply is bounded to 1 s, so a stalled Android costs one key, not the
+  keyboard (Gboard takes ~205 ms on space; 200 ms doubled spaces). Reply and timeout share the done-callback through a ref-counted
+  holder; base::SplitOnceCallback CHECK-crashed Chrome on the first key,
+  because both halves always run. An Android image without the method gets kNotHandled at once
+  (ARC_GET_INSTANCE_FOR_METHOD), i.e. upstream behaviour.
+
+Add InputMethodManagerInstance.UpdateCaretBounds (MinVersion 9) too. The
+Android IME edits an invisible placeholder editor, so without it Gboard
+placed its candidate / toolbar UI for an editor at (0,0) instead of next to
+the Chrome field. The engine's caret bounds (screen DIP, so the window's
+offset is included) are sent in pixels of their display, re-sent on every
+new focus.
+
+Needs the matching fydroid change (arc-services + ArcPlaceholder).
+
+diff --git src.orig/chrome/browser/ash/arc/input_method_manager/BUILD.gn src/chrome/browser/ash/arc/input_method_manager/BUILD.gn
+index f097b53fa1d74..17a161f36ad86 100644
+--- src.orig/chrome/browser/ash/arc/input_method_manager/BUILD.gn
++++ src/chrome/browser/ash/arc/input_method_manager/BUILD.gn
+@@ -39,6 +39,8 @@ static_library("input_method_manager") {
+     "//ui/aura",
+     "//ui/base",
+     "//ui/display",
++    "//ui/events:dom_keycode_converter",
++    "//ui/gfx/geometry",
+   ]
+ }
+ 
+diff --git src.orig/chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_bridge.h src/chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_bridge.h
+index 1d87205909d23..9bd6eda32c616 100644
+--- src.orig/chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_bridge.h
++++ src/chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_bridge.h
+@@ -5,11 +5,14 @@
+ #ifndef CHROME_BROWSER_ASH_ARC_INPUT_METHOD_MANAGER_ARC_INPUT_METHOD_MANAGER_BRIDGE_H_
+ #define CHROME_BROWSER_ASH_ARC_INPUT_METHOD_MANAGER_ARC_INPUT_METHOD_MANAGER_BRIDGE_H_
+ 
++#include <memory>
+ #include <string>
+ #include <vector>
+ 
+ #include "chromeos/ash/experiences/arc/mojom/input_method_manager.mojom.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
++#include "ui/events/event.h"
++#include "ui/gfx/geometry/rect.h"
+ 
+ namespace arc {
+ 
+@@ -34,6 +37,8 @@ class ArcInputMethodManagerBridge {
+       mojom::InputMethodManagerInstance::EnableImeCallback;
+   using SwitchImeToCallback =
+       mojom::InputMethodManagerInstance::SwitchImeToCallback;
++  using DispatchKeyEventCallback =
++      mojom::InputMethodManagerInstance::DispatchKeyEventCallback;
+ 
+   virtual void SendEnableIme(const std::string& ime_id,
+                              bool enable,
+@@ -45,6 +50,10 @@ class ArcInputMethodManagerBridge {
+   virtual void SendUpdateTextInputState(mojom::TextInputStatePtr state) = 0;
+   virtual void SendShowVirtualKeyboard() = 0;
+   virtual void SendHideVirtualKeyboard() = 0;
++  // Runs |callback| with false when Android is too old to take the key.
++  virtual void SendDispatchKeyEvent(std::unique_ptr<ui::KeyEvent> event,
++                                    DispatchKeyEventCallback callback) = 0;
++  virtual void SendUpdateCaretBounds(const gfx::Rect& caret_bounds) = 0;
+ };
+ 
+ }  // namespace arc
+diff --git src.orig/chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_bridge_impl.cc src/chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_bridge_impl.cc
+index d72997e88f1f8..d182df2c5303c 100644
+--- src.orig/chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_bridge_impl.cc
++++ src/chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_bridge_impl.cc
+@@ -86,6 +86,29 @@ void ArcInputMethodManagerBridgeImpl::SendHideVirtualKeyboard() {
+   imm_instance->HideVirtualKeyboard();
+ }
+ 
++void ArcInputMethodManagerBridgeImpl::SendDispatchKeyEvent(
++    std::unique_ptr<ui::KeyEvent> event,
++    DispatchKeyEventCallback callback) {
++  auto* imm_instance = ARC_GET_INSTANCE_FOR_METHOD(
++      bridge_service_->input_method_manager(), DispatchKeyEvent);
++  if (!imm_instance) {
++    std::move(callback).Run(false);
++    return;
++  }
++
++  imm_instance->DispatchKeyEvent(std::move(event), std::move(callback));
++}
++
++void ArcInputMethodManagerBridgeImpl::SendUpdateCaretBounds(
++    const gfx::Rect& caret_bounds) {
++  auto* imm_instance = ARC_GET_INSTANCE_FOR_METHOD(
++      bridge_service_->input_method_manager(), UpdateCaretBounds);
++  if (!imm_instance)
++    return;
++
++  imm_instance->UpdateCaretBounds(caret_bounds);
++}
++
+ void ArcInputMethodManagerBridgeImpl::OnConnectionClosed() {
+   delegate_->OnConnectionClosed();
+ }
+diff --git src.orig/chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_bridge_impl.h src/chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_bridge_impl.h
+index 545017787d3ec..e577c5159ab85 100644
+--- src.orig/chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_bridge_impl.h
++++ src/chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_bridge_impl.h
+@@ -43,6 +43,9 @@ class ArcInputMethodManagerBridgeImpl
+   void SendUpdateTextInputState(mojom::TextInputStatePtr state) override;
+   void SendShowVirtualKeyboard() override;
+   void SendHideVirtualKeyboard() override;
++  void SendDispatchKeyEvent(std::unique_ptr<ui::KeyEvent> event,
++                            DispatchKeyEventCallback callback) override;
++  void SendUpdateCaretBounds(const gfx::Rect& caret_bounds) override;
+ 
+   // ConnectionObserver<mojom::InputMethodManagerInstance> overrides:
+   void OnConnectionClosed() override;
+diff --git src.orig/chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_service.cc src/chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_service.cc
+index 374ebfcea2893..a229808555f29 100644
+--- src.orig/chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_service.cc
++++ src/chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_service.cc
+@@ -18,7 +18,10 @@
+ #include "base/functional/bind.h"
+ #include "base/logging.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/ref_counted.h"
+ #include "base/no_destructor.h"
++#include "base/task/single_thread_task_runner.h"
++#include "base/time/time.h"
+ #include "chrome/browser/ash/arc/arc_util.h"
+ #include "chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_bridge_impl.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -35,10 +38,13 @@
+ #include "ui/base/ime/ash/extension_ime_util.h"
+ #include "ui/base/ime/ash/ime_bridge.h"
+ #include "ui/base/ime/ash/input_method_util.h"
++#include "ui/base/ime/constants.h"
+ #include "ui/base/ime/input_method_observer.h"
+ #include "ui/display/display_observer.h"
+ #include "ui/display/screen.h"
+ #include "ui/display/tablet_state.h"
++#include "ui/events/keycodes/dom/keycode_converter.h"
++#include "ui/gfx/geometry/rect_conversions.h"
+ 
+ // Enable VLOG level 1.
+ #undef ENABLED_VLOG_LEVEL
+@@ -257,10 +263,12 @@ class ArcInputMethodManagerService::InputMethodEngineObserver
+       std::move(key_data).Run(ui::ime::KeyEventHandledState::kHandledByIME);
+       return;
+     }
+-    std::move(key_data).Run(ui::ime::KeyEventHandledState::kNotHandled);
++    owner_->DispatchKeyEventToArc(event, std::move(key_data));
+   }
+   void OnReset(const std::string& engine_id) override {}
+-  void OnCaretBoundsChanged(const gfx::Rect& caret_bounds) override {}
++  void OnCaretBoundsChanged(const gfx::Rect& caret_bounds) override {
++    owner_->SendCaretBoundsToArc(caret_bounds);
++  }
+   void OnSurroundingTextChanged(const std::string& engine_id,
+                                 const std::u16string& text,
+                                 const gfx::Range selection_range,
+@@ -708,6 +716,8 @@ void ArcInputMethodManagerService::Focus(int context_id) {
+   if (!is_arc_ime_active_)
+     return;
+ 
++  last_caret_bounds_in_pixels_ = gfx::Rect();
++
+   // Some ChromeOS's native text field sets itself as a focused TextInputClient
+   // before a window containing the field, so we have to check both of a focused
+   // and an active window.
+@@ -779,6 +789,87 @@ void ArcInputMethodManagerService::SendHideVirtualKeyboard() {
+   imm_bridge_->SendHideVirtualKeyboard();
+ }
+ 
++void ArcInputMethodManagerService::DispatchKeyEventToArc(
++    const ui::KeyEvent& event,
++    ash::TextInputMethod::KeyEventDoneCallback done) {
++  // Upstream registers ARC IMEs with a fixed "us" layout and never offers them
++  // a key: an Android IME could only be used through its own on-screen
++  // keyboard, and every hardware key in a Chrome OS field was typed as US.
++  // Let the Android IME see the key first instead.
++  //
++  // Shortcuts stay with Chrome OS. AltGr is not a shortcut: layouts use it
++  // for their third-level characters.
++  const bool shortcut = event.IsControlDown() || event.IsCommandDown() ||
++                        (event.IsAltDown() && !event.IsAltGrDown());
++  // Keys the Android IME sends itself (InputConnection.SendKeyEvent ->
++  // InputMethodEngine::SendKeyEvents, marked kPropertyFromVK) come back
++  // through here. Offering them to Android again is a loop: Gboard echoes
++  // every key-up it is handed to its editor, measured at ~500 round trips a
++  // second, starving the real keys.
++  const ui::Event::Properties* properties = event.properties();
++  const bool from_ime =
++      properties && properties->find(ui::kPropertyFromVK) != properties->end();
++  const int evdev_code = ui::KeycodeConverter::DomCodeToEvdevCode(event.code());
++  if (!is_arc_ime_active_ || shortcut || from_ime || evdev_code <= 0) {
++    std::move(done).Run(ui::ime::KeyEventHandledState::kNotHandled);
++    return;
++  }
++
++  // Android maps the key with its own keyboard layout, so it needs the
++  // physical key. ui::KeyEvent::scan_code() is the raw MSC_SCAN value (and 0
++  // for many devices); KeyEventData.scan_code is defined as the evdev code.
++  auto key_event = std::make_unique<ui::KeyEvent>(event);
++  key_event->set_scan_code(evdev_code);
++
++  // Answer within a bound whatever Android does: Chrome OS holds the key until
++  // |done| runs, so a stalled or dead Android side must cost one key at most,
++  // never the keyboard. Not tighter: letters take ~2-15 ms, but Gboard
++  // finishes the word on space and measured ~205 ms there, which a 200 ms
++  // bound turned into a doubled space (Gboard's, then Chrome's own). The reply and the timeout share |done|; whichever runs
++  // second finds it already spent. (Not base::SplitOnceCallback: running its
++  // second half is a CHECK failure, and here both halves always run.)
++  auto holder = base::MakeRefCounted<
++      base::RefCountedData<ash::TextInputMethod::KeyEventDoneCallback>>(
++      std::move(done));
++  auto finish =
++      [](scoped_refptr<base::RefCountedData<
++             ash::TextInputMethod::KeyEventDoneCallback>> holder,
++         bool handled) {
++        if (!holder->data) {
++          return;
++        }
++        std::move(holder->data)
++            .Run(handled ? ui::ime::KeyEventHandledState::kHandledByIME
++                         : ui::ime::KeyEventHandledState::kNotHandled);
++      };
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE, base::BindOnce(finish, holder, false),
++      base::Milliseconds(1000));
++  imm_bridge_->SendDispatchKeyEvent(std::move(key_event),
++                                    base::BindOnce(finish, holder));
++}
++
++void ArcInputMethodManagerService::SendCaretBoundsToArc(
++    const gfx::Rect& caret_bounds_in_screen) {
++  if (!is_arc_ime_active_) {
++    return;
++  }
++  // The caret arrives in screen DIP, so it already includes the window's
++  // position. Android's display is the physical display, so convert to its
++  // pixels: relative to the display origin, scaled by the display's DSF.
++  const display::Display display =
++      display::Screen::Get()->GetDisplayMatching(caret_bounds_in_screen);
++  gfx::Rect local = caret_bounds_in_screen;
++  local.Offset(-display.bounds().OffsetFromOrigin());
++  const gfx::Rect in_pixels =
++      gfx::ScaleToEnclosingRect(local, display.device_scale_factor());
++  if (in_pixels == last_caret_bounds_in_pixels_) {
++    return;
++  }
++  last_caret_bounds_in_pixels_ = in_pixels;
++  imm_bridge_->SendUpdateCaretBounds(in_pixels);
++}
++
+ void ArcInputMethodManagerService::NotifyVirtualKeyboardVisibilityChange(
+     bool visible) {
+   if (!is_arc_ime_active_)
+diff --git src.orig/chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_service.h src/chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_service.h
+index 8abead07e8ff1..5b43334907227 100644
+--- src.orig/chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_service.h
++++ src/chrome/browser/ash/arc/input_method_manager/arc_input_method_manager_service.h
+@@ -147,6 +147,14 @@ class ArcInputMethodManagerService
+   void SendShowVirtualKeyboard();
+   void SendHideVirtualKeyboard();
+   void NotifyVirtualKeyboardVisibilityChange(bool visible);
++  // Offers a hardware key typed into a Chrome OS text field to the active
++  // Android IME, so it types there exactly as it does in Android apps (same
++  // IME, same Android keyboard layout). |done| reports whether it took it.
++  void DispatchKeyEventToArc(
++      const ui::KeyEvent& event,
++      ash::TextInputMethod::KeyEventDoneCallback done);
++  // Tells the Android IME where the caret of the focused Chrome OS field is.
++  void SendCaretBoundsToArc(const gfx::Rect& caret_bounds_in_screen);
+ 
+   const raw_ptr<Profile> profile_;
+ 
+@@ -170,6 +178,9 @@ class ArcInputMethodManagerService
+   // OnVirtualKeyboardVisibilityChangedIfEnabled.
+   raw_ptr<ui::InputMethod> input_method_ = nullptr;
+   bool is_arc_ime_active_ = false;
++  // Last caret sent to Android, in display pixels; empty after a new focus so
++  // the first caret of every field goes out.
++  gfx::Rect last_caret_bounds_in_pixels_;
+ 
+   std::unique_ptr<InputConnectionImpl> active_connection_;
+ 
+diff --git src.orig/chrome/browser/ash/arc/input_method_manager/test_input_method_manager_bridge.cc src/chrome/browser/ash/arc/input_method_manager/test_input_method_manager_bridge.cc
+index f69e3e7d65265..e9dd9fb390774 100644
+--- src.orig/chrome/browser/ash/arc/input_method_manager/test_input_method_manager_bridge.cc
++++ src/chrome/browser/ash/arc/input_method_manager/test_input_method_manager_bridge.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/ash/arc/input_method_manager/test_input_method_manager_bridge.h"
+ 
++#include <utility>
++
+ namespace arc {
+ 
+ TestInputMethodManagerBridge::TestInputMethodManagerBridge() = default;
+@@ -41,4 +43,13 @@ void TestInputMethodManagerBridge::SendShowVirtualKeyboard() {
+ 
+ void TestInputMethodManagerBridge::SendHideVirtualKeyboard() {}
+ 
++void TestInputMethodManagerBridge::SendDispatchKeyEvent(
++    std::unique_ptr<ui::KeyEvent> event,
++    DispatchKeyEventCallback callback) {
++  std::move(callback).Run(false);
++}
++
++void TestInputMethodManagerBridge::SendUpdateCaretBounds(
++    const gfx::Rect& caret_bounds) {}
++
+ }  // namespace arc
+diff --git src.orig/chrome/browser/ash/arc/input_method_manager/test_input_method_manager_bridge.h src/chrome/browser/ash/arc/input_method_manager/test_input_method_manager_bridge.h
+index 8d075b700352a..85e71ab6beed0 100644
+--- src.orig/chrome/browser/ash/arc/input_method_manager/test_input_method_manager_bridge.h
++++ src/chrome/browser/ash/arc/input_method_manager/test_input_method_manager_bridge.h
+@@ -36,6 +36,9 @@ class TestInputMethodManagerBridge : public ArcInputMethodManagerBridge {
+   void SendUpdateTextInputState(mojom::TextInputStatePtr state) override;
+   void SendShowVirtualKeyboard() override;
+   void SendHideVirtualKeyboard() override;
++  void SendDispatchKeyEvent(std::unique_ptr<ui::KeyEvent> event,
++                            DispatchKeyEventCallback callback) override;
++  void SendUpdateCaretBounds(const gfx::Rect& caret_bounds) override;
+ 
+   std::vector<std::tuple<std::string, bool>> enable_ime_calls_;
+   std::vector<std::string> switch_ime_to_calls_;
+diff --git src.orig/chromeos/ash/experiences/arc/mojom/input_method_manager.mojom src/chromeos/ash/experiences/arc/mojom/input_method_manager.mojom
+index 3adb9fa6c1f0e..2899f89f1f092 100644
+--- src.orig/chromeos/ash/experiences/arc/mojom/input_method_manager.mojom
++++ src/chromeos/ash/experiences/arc/mojom/input_method_manager.mojom
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+-// Next MinVersion: 9
++// Next MinVersion: 10
+ 
+ module arc.mojom;
+ 
+@@ -116,7 +116,7 @@ interface InputMethodManagerHost {
+ 
+ // This interface provides methods to control Android's InputMethodManager.
+ //
+-// Next method ID: 7
++// Next method ID: 9
+ interface InputMethodManagerInstance {
+   // Establishes full-duplex communication with the host.
+   Init@0(pending_remote<InputMethodManagerHost> host_remote) => ();
+@@ -141,4 +141,16 @@ interface InputMethodManagerInstance {
+ 
+   // Requests the active IME to hide virtual keyboard.
+   [MinVersion=4] HideVirtualKeyboard@6();
++
++  // Offers a hardware key event, received while a Chrome OS text field is
++  // focused, to the active Android IME. |scan_code| carries the evdev code.
++  // |handled| is false when the IME did not consume the key, in which case
++  // Chrome OS handles it as usual.
++  [MinVersion=9] DispatchKeyEvent@7(KeyEventData key_event_data)
++      => (bool handled);
++
++  // Sends the caret of the focused Chrome OS text field, in physical pixels
++  // of the display it is on (so the window's offset is included), for the
++  // Android IME to place its candidate / toolbar UI next to it.
++  [MinVersion=9] UpdateCaretBounds@8(Rect caret_bounds);
+ };

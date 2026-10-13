@@ -1,0 +1,37 @@
+Keep ARC IMEs enabled when the Chrome OS layout list changes (FYDE-620).
+
+InputMethodManagerImpl::StateImpl::ReplaceEnabledInputMethods() runs whenever
+preload_engines changes, e.g. when a keyboard layout is added or removed in
+OS Settings. It rebuilds the enabled list from the new layout list and keeps
+third-party extension IMEs (_ext_ime_), but not ARC IMEs (_arc_ime_), which
+are enabled through the same mechanism. On fydroid, where Android IMEs such
+as Gboard are allowed in clamshell mode, Gboard vanished from the IME menu
+("Input method not found" when selecting it) while
+settings.language.enabled_extension_imes still listed it, until ARC
+re-reported its IMEs (an Android-side ime disable/enable, or an ARC restart).
+Upstream rarely notices: ARC IMEs are tablet-only there and are re-added on
+every tablet-mode toggle.
+
+Keep IDs passing extension_ime_util::IsArcIME() as well.
+
+diff --git src.orig/chrome/browser/ash/input_method/input_method_manager_impl.cc src/chrome/browser/ash/input_method/input_method_manager_impl.cc
+index 75ba1da75d366..6f846fce4aac9 100644
+--- src.orig/chrome/browser/ash/input_method/input_method_manager_impl.cc
++++ src/chrome/browser/ash/input_method/input_method_manager_impl.cc
+@@ -460,8 +460,15 @@ bool InputMethodManagerImpl::StateImpl::ReplaceEnabledInputMethods(
+ 
+   // Copy extension IDs to |new_enabled_input_method_ids_filtered|. We have to
+   // keep relative order of the extension input method IDs.
++  //
++  // ARC (Android) IMEs are enabled through the same extension mechanism and
++  // must survive too: this runs whenever the Chrome OS layout list changes
++  // (adding or removing a layout in Settings), and dropping them here removed
++  // Gboard from the IME menu while the enabled-IMEs pref still listed it, until
++  // ARC happened to re-report its IMEs.
+   for (const auto& input_method_id : enabled_input_method_ids_) {
+-    if (extension_ime_util::IsExtensionIME(input_method_id)) {
++    if (extension_ime_util::IsExtensionIME(input_method_id) ||
++        extension_ime_util::IsArcIME(input_method_id)) {
+       new_enabled_input_method_ids_filtered.push_back(input_method_id);
+     }
+   }
