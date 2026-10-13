@@ -884,6 +884,7 @@
 /var/run/chrome                 u:object_r:chrome_file:s0
 /config/sdcardfs                u:object_r:rootfs:s0
 /file_contexts\.bin             u:object_r:file_contexts_file:s0
+/system/bin/imelangd            u:object_r:arc_imelang_exec:s0
 /vendor/bin/hw/arcpower                                                      u:object_r:hal_power_default_exec:s0
 /system/bin/arcwlservice        u:object_r:arc_wake_lock_exec:s0
 /system/bin/fydroid_lmkd        u:object_r:lmkd_exec:s0
