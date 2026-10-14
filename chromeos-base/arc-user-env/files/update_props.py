@@ -11,10 +11,21 @@ an AOSP build's out/ directory.
 
 Usage:
     update_props.py <aosp_dir> <source_board> <target_board>
+    update_props.py <aosp_dir> --all
 
 Examples:
     update_props.py ~/aosp11 fydroid-rt_arm64 arm64   # -> rvc/arm64/
     update_props.py ~/aosp13 fydroid-rt_arm64 arm64   # -> tm/arm64/
+    update_props.py ~/aosp13 --all                    # -> every tm/ board
+    update_props.py ~/aosp13 --all --signed           # props of the release build
+
+--all refreshes every CrOS board of the build's codename from its AOSP product,
+as listed in BOARDS_BY_CODENAME (several CrOS boards can share one product).
+
+--signed reads the props from out/target/product/<source_board>/signed/, the
+re-signed trees that device/fydeos/fydroid-rt-common/scripts/sign_raw_images.sh
+packs the release images from. Use it whenever the images being published came
+from that script: only the signed props carry the "release-keys" build tag.
 
 The source board is the AOSP product name (the directory under
 out/target/product/). The target board is the CrOS board name (arm64,
@@ -101,6 +112,18 @@ CODENAME_BY_SDK = {
     "34": "udc",   # Android 14
 }
 
+# CrOS board -> AOSP product, per codename, for --all. A CrOS board that runs
+# another board's Android build (fydetab = the arm64 build) maps to that product.
+BOARDS_BY_CODENAME = {
+    "tm": {
+        "amd64":        "fydroid-rt_amd64",
+        "arm64":        "fydroid-rt_arm64",
+        "arm64_vmware": "fydroid-rt_apple",
+        "armv8":        "fydroid-rt_armv8",
+        "fydetab":      "fydroid-rt_arm64",
+    },
+}
+
 # Max length for a build fingerprint. Android's PROP_VALUE_MAX is 92, so a value
 # read via the legacy __system_property_get()/__system_property_read() must be
 # <= 91 chars. Some apps (e.g. WeChat) still use those and abort/misbehave on a
@@ -122,13 +145,32 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "source_board",
+        nargs="?",
         help="AOSP product name (directory under out/target/product/).",
     )
     parser.add_argument(
         "target_board",
+        nargs="?",
         help="CrOS board directory beside this script (e.g. arm64).",
     )
-    return parser.parse_args()
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="Refresh every board in BOARDS_BY_CODENAME for the build's "
+             "codename instead of a single source/target pair.",
+    )
+    parser.add_argument(
+        "--signed",
+        action="store_true",
+        help="Read props from <product>/signed/ (output of sign_raw_images.sh) "
+             "instead of the build's staging tree.",
+    )
+    args = parser.parse_args()
+    if args.all == bool(args.source_board or args.target_board):
+        parser.error("give either <source_board> <target_board> or --all")
+    if not args.all and not args.target_board:
+        parser.error("<target_board> is required")
+    return args
 
 
 def parse_prop_file(path: Path) -> dict[str, str]:
@@ -405,27 +447,33 @@ def detect_codename(aosp_product_dir: Path) -> str:
     return CODENAME_BY_SDK.get(sdk, f"sdk{sdk}" if sdk else "unknown")
 
 
-def main() -> int:
-    args = parse_args()
-
-    aosp_dir = args.aosp_dir.expanduser().resolve()
-    if not aosp_dir.is_dir():
-        print(f"error: AOSP dir not found: {aosp_dir}", file=sys.stderr)
-        return 2
-
-    aosp_product_dir = aosp_dir / "out" / "target" / "product" / args.source_board
+def update_board(aosp_dir: Path, source_board: str, target_board: str,
+                 codename: str | None = None, signed: bool = False) -> int:
+    """Refresh one CrOS board's props from one AOSP product. Returns an exit
+    code. If codename is given, the build must match it (--all uses this so a
+    stale product of another AOSP version is refused rather than misfiled)."""
+    aosp_product_dir = aosp_dir / "out" / "target" / "product" / source_board
+    if signed:
+        aosp_product_dir /= "signed"
     if not aosp_product_dir.is_dir():
+        hint = (f"run sign_raw_images.sh for {source_board} first" if signed
+                else f"did you build {source_board} yet?")
         print(
             f"error: AOSP product dir not found: {aosp_product_dir}\n"
-            f"       (did you build {args.source_board} yet?)",
+            f"       ({hint})",
             file=sys.stderr,
         )
         return 2
 
-    codename = detect_codename(aosp_product_dir)
+    detected = detect_codename(aosp_product_dir)
+    if codename is not None and detected != codename:
+        print(f"error: {source_board} is a {detected} build, expected {codename}",
+              file=sys.stderr)
+        return 2
+    codename = detected
 
     script_dir = Path(__file__).resolve().parent
-    target_board_root = script_dir / codename / args.target_board
+    target_board_root = script_dir / codename / target_board
     target_dir = target_board_root / "usr" / "share" / "arc" / "properties"
     new_board = not target_dir.is_dir()
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -495,6 +543,47 @@ def main() -> int:
         f"\nUpdated {len(PROP_MAPPING)} prop file(s) "
         f"and refreshed features.json (read {len(aosp_props)} props)."
     )
+    return 0
+
+
+def main() -> int:
+    args = parse_args()
+
+    aosp_dir = args.aosp_dir.expanduser().resolve()
+    if not aosp_dir.is_dir():
+        print(f"error: AOSP dir not found: {aosp_dir}", file=sys.stderr)
+        return 2
+
+    if not args.all:
+        return update_board(aosp_dir, args.source_board, args.target_board,
+                            signed=args.signed)
+
+    # The codename comes from the build itself; any board's product will do.
+    products = aosp_dir / "out" / "target" / "product"
+    codename = next(
+        (detect_codename(products / src)
+         for boards in BOARDS_BY_CODENAME.values() for src in boards.values()
+         if (products / src / "system" / "build.prop").is_file()),
+        None,
+    )
+    boards = BOARDS_BY_CODENAME.get(codename or "")
+    if not boards:
+        print(f"error: no --all board list for codename {codename!r} "
+              f"(see BOARDS_BY_CODENAME)", file=sys.stderr)
+        return 2
+
+    failed = []
+    for target_board, source_board in boards.items():
+        print(f"=== {codename}/{target_board}  <-  {source_board}")
+        if update_board(aosp_dir, source_board, target_board, codename,
+                        args.signed) != 0:
+            failed.append(target_board)
+        print()
+
+    if failed:
+        print(f"FAILED: {', '.join(failed)}", file=sys.stderr)
+        return 1
+    print(f"All {len(boards)} {codename} board(s) updated: {', '.join(boards)}")
     return 0
 
 
