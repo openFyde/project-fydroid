@@ -1,0 +1,155 @@
+Let an ARC remote surface be a transient child of another window (FYDE-635).
+
+fydroid draws an Android dialog that is split out of its app as a window of
+its own (a zcr_remote_surface_v2). It used to sit in the system modal
+container, above every app window. When the dialog opened a page in a new
+task (the TapTap SDK login in Phigros) the page came up behind the dialog,
+while Android, which routes input by its own stacking order, sent every click
+and key on the dialog to that page: the dialog could not be used and the login
+could not be finished.
+
+fydroid now creates such a dialog in the app container and names its app
+window with zaura_surface.set_parent, so ash stacks the two together and a
+window activated above the app also covers the dialog. exo ignored that request
+for client-controlled surfaces (only ShellSurface implemented OnSetParent).
+
+Implement ClientControlledShellSurface::OnSetParent like ShellSurface does: in a
+desk container the parent becomes the transient parent (CreateShellSurfaceWidget
+already uses parent() for a widget not yet created; an existing widget is
+re-linked with wm::Add/RemoveTransientChild and its visibility follows the
+parent). The geometry stays client controlled, so the position is ignored. The
+parent window is observed only to drop the link when it goes away: that must not
+reset the client-controlled state or run the close callback, as
+OnWindowDestroying would for the surface's own window.
+
+ClientControlledShellSurface::UpdateResizability() assumed a widget, which
+SetParentInternal() calls before the first commit; it now defers to the base
+class until the widget exists (crash found on .121 with the first version).
+
+Nothing else in ARC calls set_parent on a remote surface, so other windows are
+unchanged.
+
+diff -ru src.orig/components/exo/client_controlled_shell_surface.cc src/components/exo/client_controlled_shell_surface.cc
+--- src.orig/components/exo/client_controlled_shell_surface.cc	2026-10-20 17:12:54.639683759 +0800
++++ src/components/exo/client_controlled_shell_surface.cc	2026-10-20 17:45:19.107931900 +0800
+@@ -19,6 +19,7 @@
+ #include "ash/screen_util.h"
+ #include "ash/shell.h"
+ #include "ash/wm/client_controlled_state.h"
++#include "ash/wm/desks/desks_util.h"
+ #include "ash/wm/collision_detection/collision_detection_utils.h"
+ #include "ash/wm/drag_details.h"
+ #include "ash/wm/pip/pip_controller.h"
+@@ -67,6 +68,7 @@
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/views/widget/widget.h"
+ #include "ui/wm/core/coordinate_conversion.h"
++#include "ui/wm/core/transient_window_manager.h"
+ #include "ui/wm/core/window_util.h"
+ 
+ DEFINE_UI_CLASS_PROPERTY_TYPE(exo::ClientControlledShellSurface*)
+@@ -748,6 +750,12 @@
+ 
+ void ClientControlledShellSurface::UpdateResizability() {
+   TRACE_EVENT0("exo", "ClientControlledShellSurface::updateCanResize");
++  // fydroid: OnSetParent() can run before the first commit creates the widget
++  // (SetParentInternal() calls this). The commit sets the property later.
++  if (!widget_) {
++    ShellSurfaceBase::UpdateResizability();
++    return;
++  }
+   widget_->GetNativeWindow()->SetProperty(ash::kArcResizeLockTypeKey,
+                                           pending_resize_lock_type_);
+   // If resize lock is enabled, the window is explicitly marded as unresizable.
+@@ -792,6 +800,54 @@
+   }
+ }
+ 
++// fydroid: an Android dialog drawn as its own window names the app window it
++// belongs to through zaura_surface.set_parent. As a transient child it stacks
++// with that window: a window activated above the app also goes above its
++// dialog, and the dialog hides with the app. Only in the desk containers, as
++// for xdg/aura shell surfaces. The geometry stays client controlled, so
++// |position| is not used.
++void ClientControlledShellSurface::OnSetParent(Surface* parent,
++                                               const gfx::Point& position) {
++  views::Widget* parent_widget =
++      parent ? views::Widget::GetTopLevelWidgetForNativeView(parent->window())
++             : nullptr;
++  aura::Window* new_parent =
++      parent_widget && ash::desks_util::IsDeskContainerId(container_)
++          ? parent_widget->GetNativeWindow()
++          : nullptr;
++  if (new_parent == this->parent()) {
++    return;
++  }
++  aura::Window* window = widget_ ? widget_->GetNativeWindow() : nullptr;
++  if (new_parent && window &&
++      (new_parent == window || wm::HasTransientAncestor(new_parent, window))) {
++    LOG(WARNING) << "ARC surface attempts to parent to itself or its "
++                    "transient descendants";
++    return;
++  }
++
++  if (this->parent()) {
++    this->parent()->RemoveObserver(this);
++    if (window) {
++      wm::TransientWindowManager::GetOrCreate(window)
++          ->set_parent_controls_visibility(false);
++      wm::RemoveTransientChild(this->parent(), window);
++    }
++  }
++  SetParentInternal(new_parent);
++  if (!new_parent) {
++    return;
++  }
++  new_parent->AddObserver(this);
++  // Before the widget exists, CreateShellSurfaceWidget() makes it a transient
++  // child of parent() on its own.
++  if (window) {
++    wm::AddTransientChild(new_parent, window);
++    wm::TransientWindowManager::GetOrCreate(window)
++        ->set_parent_controls_visibility(true);
++  }
++}
++
+ void ClientControlledShellSurface::SetSnapPrimary(float snap_ratio) {
+   TRACE_EVENT0("exo", "ClientControlledShellSurface::SetSnappedToPrimary");
+   pending_window_state_ = chromeos::WindowStateType::kPrimarySnapped;
+@@ -874,6 +930,14 @@
+ ////////////////////////////////////////////////////////////////////////////////
+ // aura::WindowObserver overrides:
+ void ClientControlledShellSurface::OnWindowDestroying(aura::Window* window) {
++  // fydroid: the transient parent (see OnSetParent) going away only drops the
++  // link. It must not reset the state or run the close callback, which would
++  // close this surface along with the app window it was stacked on.
++  if (window == parent()) {
++    window->RemoveObserver(this);
++    SetParentInternal(nullptr);
++    return;
++  }
+   if (client_controlled_state_) {
+     client_controlled_state_->ResetDelegate();
+     client_controlled_state_ = nullptr;
+@@ -887,6 +951,10 @@
+   // dropped, but the actual window bounds comes later from android.  Update the
+   // window bounds now so that the window stays where it is expected to be. (it
+   // may still move if the android sends different bounds).
++  // fydroid: the transient parent is observed too; its moves are its own.
++  if (window == parent()) {
++    return;
++  }
+   if (client_controlled_state_->set_bounds_locally() ||
+       !GetWindowState()->is_dragged()) {
+     return;
+diff -ru src.orig/components/exo/client_controlled_shell_surface.h src/components/exo/client_controlled_shell_surface.h
+--- src.orig/components/exo/client_controlled_shell_surface.h	2026-10-20 17:12:54.643683783 +0800
++++ src/components/exo/client_controlled_shell_surface.h	2026-10-20 17:12:59.081710057 +0800
+@@ -181,6 +181,7 @@
+   bool IsInputEnabled(Surface* surface) const override;
+   void OnSetFrame(SurfaceFrameType type) override;
+   void OnSetFrameColors(SkColor active_color, SkColor inactive_color) override;
++  void OnSetParent(Surface* parent, const gfx::Point& position) override;
+   void SetSnapPrimary(float snap_ratio) override;
+   void SetSnapSecondary(float snap_ratio) override;
+   void SetPip() override;
