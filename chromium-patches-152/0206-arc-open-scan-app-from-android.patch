@@ -1,0 +1,110 @@
+Let ARC open the ChromeOS Scan app.
+
+Android has no scanning framework and ARC has no scanner bridge, so fydroid
+routes scanning to the host: an Android request to scan (ArcIntentHelper action
+org.chromium.arc.intent_helper.action.SCAN) reaches arc-services'
+OpenInChromeReceiver, which calls IntentHelperHost::OnOpenUrl with
+chrome://scanning/. The scanned file is saved to My files, which Android apps
+already see through the file picker.
+
+ArcIntentHelperBridge::OnOpenUrl drops every scheme outside
+http/https/content/file/mailto; it now also accepts chrome://scanning and
+nothing else from chrome://. ArcOpenUrlDelegateImpl::OpenUrlFromArc opens it
+as the Scan system web app instead of navigating a tab. An unpatched Chrome
+drops the URL, so Android needs no version gate.
+
+No mojom change.
+
+diff --git a/chrome/browser/ui/ash/arc/BUILD.gn b/chrome/browser/ui/ash/arc/BUILD.gn
+index 73889208c8145..c6339f2d4964d 100644
+--- a/chrome/browser/ui/ash/arc/BUILD.gn
++++ b/chrome/browser/ui/ash/arc/BUILD.gn
+@@ -17,6 +17,7 @@ static_library("arc") {
+     "//ash/constants",
+     "//ash/public/cpp",
+     "//ash/style",
++    "//ash/webui/scanning:url_constants",
+     "//base",
+     "//chrome/browser/apps/app_service",
+     "//chrome/browser/ash/app_list/arc",
+@@ -32,9 +33,11 @@ static_library("arc") {
+     "//chrome/browser/profiles:profile_manager",
+     "//chrome/browser/ui/ash/shelf",
+     "//chrome/browser/ui/ash/shelf/app_service",
++    "//chrome/browser/ui/ash/system_web_apps",
+     "//chrome/browser/web_applications",
+     "//chrome/browser/webshare:storage",
+     "//chromeos/ash/components/browser_context_helper",
++    "//chromeos/ash/components/system_web_apps:system_web_app_type",
+     "//chromeos/ash/experiences/arc:arc_base_utils",
+     "//chromeos/ash/experiences/arc:prefs",
+     "//chromeos/ash/experiences/arc/intent_helper",
+diff --git a/chrome/browser/ui/ash/arc/arc_open_url_delegate_impl.cc b/chrome/browser/ui/ash/arc/arc_open_url_delegate_impl.cc
+index 967191ed632c1..7ee1919beca8e 100644
+--- a/chrome/browser/ui/ash/arc/arc_open_url_delegate_impl.cc
++++ b/chrome/browser/ui/ash/arc/arc_open_url_delegate_impl.cc
+@@ -12,6 +12,7 @@
+ #include "ash/constants/ash_features.h"
+ #include "ash/constants/chrome_webui_url_constants.h"
+ #include "ash/public/cpp/new_window_delegate.h"
++#include "ash/webui/scanning/url_constants.h"
+ #include "ash/webui/settings/public/constants/routes.mojom.h"
+ #include "base/check.h"
+ #include "base/check_deref.h"
+@@ -40,10 +41,12 @@
+ #include "chrome/browser/ui/ash/shelf/app_service/app_service_app_window_arc_tracker.h"
+ #include "chrome/browser/ui/ash/shelf/app_service/app_service_app_window_shelf_controller.h"
+ #include "chrome/browser/ui/ash/shelf/chrome_shelf_controller.h"
++#include "chrome/browser/ui/ash/system_web_apps/system_web_app_ui_utils.h"
+ #include "chrome/browser/web_applications/web_app_helpers.h"
+ #include "chrome/browser/web_applications/web_app_utils.h"
+ #include "chrome/browser/webshare/prepare_directory_task.h"
+ #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
++#include "chromeos/ash/components/system_web_apps/system_web_app_type.h"
+ #include "chromeos/ash/experiences/arc/intent_helper/arc_intent_helper_bridge.h"
+ #include "chromeos/ash/experiences/arc/intent_helper/custom_tab.h"
+ #include "chromeos/ash/experiences/arc/mojom/intent_helper.mojom.h"
+@@ -277,6 +280,15 @@ void ArcOpenUrlDelegateImpl::OpenUrlFromArc(const GURL& url) {
+     return;
+   }
+ 
++  // ArcIntentHelperBridge lets chrome://scanning through so Android apps can
++  // scan with the host's scanners. Open it as the Scan app, not a tab.
++  if (url.SchemeIs(content::kChromeUIScheme) &&
++      url.GetHost() == ash::kChromeUIScanningAppHost) {
++    ash::LaunchSystemWebAppAsync(ProfileManager::GetActiveUserProfile(),
++                                 ash::SystemWebAppType::SCANNING);
++    return;
++  }
++
+   GURL url_to_open =
+       ConvertArcUrlToExternalFileUrlIfNeeded(user->GetAccountId(), url);
+   ash::NewWindowDelegate::GetInstance()->OpenUrl(
+diff --git a/chromeos/ash/experiences/arc/intent_helper/arc_intent_helper_bridge.cc b/chromeos/ash/experiences/arc/intent_helper/arc_intent_helper_bridge.cc
+index 570c1a14c1347..72570187ec378 100644
+--- a/chromeos/ash/experiences/arc/intent_helper/arc_intent_helper_bridge.cc
++++ b/chromeos/ash/experiences/arc/intent_helper/arc_intent_helper_bridge.cc
+@@ -35,6 +35,13 @@ constexpr const char* kArcSchemes[] = {url::kHttpScheme, url::kHttpsScheme,
+                                        url::kContentScheme, url::kFileScheme,
+                                        url::kMailToScheme};
+ 
++// The one chrome:// page ARC may open: the ChromeOS Scan app, which is how
++// Android apps reach the scanners set up on the host. The browser side
++// launches it as a system web app (ArcOpenUrlDelegateImpl::OpenUrlFromArc).
++bool IsScanningAppUrl(const GURL& url) {
++  return url.SchemeIs("chrome") && url.GetHost() == "scanning";
++}
++
+ // Not owned. Must outlive all ArcIntentHelperBridge instances. Typically this
+ // is ChromeNewWindowClient in the browser.
+ OpenUrlDelegate* g_open_url_delegate = nullptr;
+@@ -189,7 +196,8 @@ void ArcIntentHelperBridge::OnOpenUrl(const std::string& url) {
+   }
+ 
+   if (allowed_arc_schemes_.find(gurl.GetScheme()) !=
+-      allowed_arc_schemes_.end()) {
++          allowed_arc_schemes_.end() ||
++      IsScanningAppUrl(gurl)) {
+     g_open_url_delegate->OpenUrlFromArc(gurl);
+   }
+ }
