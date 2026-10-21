@@ -1,0 +1,24 @@
+--- a/media/gpu/chromeos/video_decoder_pipeline.cc
++++ b/media/gpu/chromeos/video_decoder_pipeline.cc
+@@ -295,7 +295,20 @@
+ #endif  // BUILDFLAG(USE_VAAPI)
+ #if BUILDFLAG(USE_V4L2_CODEC)
+     case VideoDecoderType::kV4L2:
+-      create_decoder_function_cb = base::BindOnce(&V4L2VideoDecoder::Create);
++      // Match the browser path in Create() above: prefer the new
++      // V4L2StatefulVideoDecoder when the platform exposes a stateful V4L2
++      // device (e.g. libv4l-rkmpp on Rockchip), since that is the node it will
++      // actually drive. Note this decides the *primary* decoder only: boards
++      // that serve some codecs from a separate stateless node (RPi4/RPi5,
++      // where HEVC lives on /dev/video-dec1) are covered by the fallback wired
++      // up below, which retries with V4L2VideoDecoder when the primary rejects
++      // the config.
++      if (IsV4L2DecoderStateful()) {
++        create_decoder_function_cb =
++            base::BindOnce(&V4L2StatefulVideoDecoder::Create);
++      } else {
++        create_decoder_function_cb = base::BindOnce(&V4L2VideoDecoder::Create);
++      }
+       break;
+ #endif  // BUILDFLAG(USE_V4L2_CODEC)
+     default:
