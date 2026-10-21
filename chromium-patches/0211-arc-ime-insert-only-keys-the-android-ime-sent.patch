@@ -1,0 +1,68 @@
+Only insert text in ArcImeService for keys the Android IME sent (FYDE-638).
+
+On fydroid a hardware key reaches the Android app through exo, and the
+Android IME (FydroidIME) types it by sending the key back through
+ArcImeService::SendKeyEvent(): the host IME processes that key and
+InsertChar() sends the character to Android.
+
+While Game Controls is active for a game window (ZZZ), its TouchInjector
+event rewriter passes keys through when a text field is focused, and such a
+pass-through key also went through the host IME to ArcImeService::InsertChar()
+(ash::InputMethodAsh::ProcessUnfilteredKeyPressEvent). Exo had already sent the
+same key to Android, so every character was typed twice in ZZZ's login pages;
+the duplicate arrived before the Android IME's own echo. Delete and arrows were
+single (no text). Keys injected inside Android were single.
+
+Tag the key event built in SendKeyEvent() with a property, and let
+InsertChar() send text only for tagged keys or virtual keyboard keys
+(kPropertyFromVK, which upstream already depends on). Event properties are
+copied with the event, so the tag survives the IME's async copies. Hardware
+keys never reached InsertChar() without Game Controls in the path, so nothing
+else changes.
+
+diff -ru src.orig/chromeos/ash/experiences/arc/ime/arc_ime_service.cc src/chromeos/ash/experiences/arc/ime/arc_ime_service.cc
+--- src.orig/chromeos/ash/experiences/arc/ime/arc_ime_service.cc	2026-10-21 12:31:38.646589607 +0800
++++ src/chromeos/ash/experiences/arc/ime/arc_ime_service.cc	2026-10-21 12:31:47.892883205 +0800
+@@ -58,6 +58,15 @@
+   return !IsControlChar(event) && !ui::IsSystemKeyModifier(event->flags());
+ }
+ 
++// fydroid: marks a key event that the Android IME sent back through
++// SendKeyEvent(). See InsertChar().
++constexpr char kPropertyFromArcIme[] = "fydroid_from_arc_ime";
++
++bool HasEventProperty(const ui::KeyEvent& event, const char* key) {
++  return event.properties() &&
++         event.properties()->find(key) != event.properties()->end();
++}
++
+ // Return true if the given key event is used for language switching by IME.
+ // Please refer to `ash::InputMethodAsh::DispatchKeyEvent` for details.
+ bool IsLanguageInputKey(const ui::KeyEvent* event) {
+@@ -435,6 +444,7 @@
+ void ArcImeService::SendKeyEvent(std::unique_ptr<ui::KeyEvent> key_event,
+                                  KeyEventDoneCallback callback) {
+   ui::InputMethod* const input_method = GetInputMethod();
++  key_event->SetProperty(kPropertyFromArcIme, {});
+   receiver_->SetCallback(std::move(callback), key_event.get());
+ 
+   if (input_method) {
+@@ -508,6 +518,18 @@
+ 
+   InvalidateSurroundingTextAndSelectionRange();
+ 
++  // fydroid: a hardware key reaches the Android app through exo, and the
++  // Android IME (FydroidIME) types it by sending the key back through
++  // SendKeyEvent(), which ends here. So only that echo, or a key from the
++  // virtual keyboard, may insert text. A hardware key the host IME routes here
++  // directly is a duplicate: it happens while Game Controls' TouchInjector
++  // passes keys through for a game window (a text field is focused), and typed
++  // every character twice in ZZZ's login page (FYDE-638).
++  if (!HasEventProperty(event, kPropertyFromArcIme) &&
++      !HasEventProperty(event, ui::kPropertyFromVK)) {
++    return;
++  }
++
+   if (IsCharacterKeyEvent(&event)) {
+     has_composition_text_ = false;
+     ime_bridge_->SendInsertText(std::u16string(1, event.GetCharacter()),
