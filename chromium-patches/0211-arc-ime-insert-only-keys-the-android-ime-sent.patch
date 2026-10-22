@@ -15,15 +15,37 @@ single (no text). Keys injected inside Android were single.
 
 Tag the key event built in SendKeyEvent() with a property, and let
 InsertChar() send text only for tagged keys or virtual keyboard keys
-(kPropertyFromVK, which upstream already depends on). Event properties are
-copied with the event, so the tag survives the IME's async copies. Hardware
-keys never reached InsertChar() without Game Controls in the path, so nothing
-else changes.
+(kPropertyFromVK, which upstream already depends on).
+
+The tag alone is not enough: when the host IME handles the key and commits
+one character, ash::InputMethodAsh::MaybeProcessPendingInputMethodResult()
+hands InsertChar() a freshly built event with no properties. Dropping it typed
+nothing at all in any ARC field, while the key was still reported consumed so
+the Android IME did not fall back. So OnDispatchingKeyEventPostIME() arms a
+one-shot flag when the tagged key arrives, InsertChar() accepts and clears it,
+and a posted task disarms it once that dispatch has unwound. A key that never
+went through SendKeyEvent() never arms it.
 
 diff -ru src.orig/chromeos/ash/experiences/arc/ime/arc_ime_service.cc src/chromeos/ash/experiences/arc/ime/arc_ime_service.cc
---- src.orig/chromeos/ash/experiences/arc/ime/arc_ime_service.cc	2026-10-21 12:31:38.646589607 +0800
-+++ src/chromeos/ash/experiences/arc/ime/arc_ime_service.cc	2026-10-21 12:31:47.892883205 +0800
-@@ -58,6 +58,15 @@
+--- src.orig/chromeos/ash/experiences/arc/ime/arc_ime_service.cc	2026-10-22 16:06:31.798561317 +0800
++++ src/chromeos/ash/experiences/arc/ime/arc_ime_service.cc	2026-10-22 16:07:01.007567373 +0800
+@@ -9,6 +9,7 @@
+ 
+ #include "ash/keyboard/ui/keyboard_ui_controller.h"
+ #include "ash/public/cpp/app_types_util.h"
++#include "base/functional/bind.h"
+ #include "base/logging.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -16,6 +17,7 @@
+ #include "base/notimplemented.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "base/task/single_thread_task_runner.h"
+ #include "chromeos/ash/experiences/arc/arc_browser_context_keyed_service_factory_base.h"
+ #include "chromeos/ash/experiences/arc/arc_util.h"
+ #include "chromeos/ash/experiences/arc/ime/arc_ime_bridge_impl.h"
+@@ -58,6 +60,15 @@
    return !IsControlChar(event) && !ui::IsSystemKeyModifier(event->flags());
  }
  
@@ -39,7 +61,7 @@ diff -ru src.orig/chromeos/ash/experiences/arc/ime/arc_ime_service.cc src/chrome
  // Return true if the given key event is used for language switching by IME.
  // Please refer to `ash::InputMethodAsh::DispatchKeyEvent` for details.
  bool IsLanguageInputKey(const ui::KeyEvent* event) {
-@@ -435,6 +444,7 @@
+@@ -435,6 +446,7 @@
  void ArcImeService::SendKeyEvent(std::unique_ptr<ui::KeyEvent> key_event,
                                   KeyEventDoneCallback callback) {
    ui::InputMethod* const input_method = GetInputMethod();
@@ -47,7 +69,7 @@ diff -ru src.orig/chromeos/ash/experiences/arc/ime/arc_ime_service.cc src/chrome
    receiver_->SetCallback(std::move(callback), key_event.get());
  
    if (input_method) {
-@@ -508,6 +518,18 @@
+@@ -508,6 +520,26 @@
  
    InvalidateSurroundingTextAndSelectionRange();
  
@@ -58,7 +80,15 @@ diff -ru src.orig/chromeos/ash/experiences/arc/ime/arc_ime_service.cc src/chrome
 +  // directly is a duplicate: it happens while Game Controls' TouchInjector
 +  // passes keys through for a game window (a text field is focused), and typed
 +  // every character twice in ZZZ's login page (FYDE-638).
-+  if (!HasEventProperty(event, kPropertyFromArcIme) &&
++  //
++  // The echo is not always the event that arrives here: when the host IME
++  // handles the key and commits a single character, InputMethodAsh builds a
++  // fresh, untagged event for it (MaybeProcessPendingInputMethodResult). So
++  // also accept the one character committed while the echo is being
++  // dispatched; see OnDispatchingKeyEventPostIME().
++  const bool from_arc_ime_key = arc_ime_key_dispatching_;
++  arc_ime_key_dispatching_ = false;
++  if (!from_arc_ime_key && !HasEventProperty(event, kPropertyFromArcIme) &&
 +      !HasEventProperty(event, ui::kPropertyFromVK)) {
 +    return;
 +  }
@@ -66,3 +96,58 @@ diff -ru src.orig/chromeos/ash/experiences/arc/ime/arc_ime_service.cc src/chrome
    if (IsCharacterKeyEvent(&event)) {
      has_composition_text_ = false;
      ime_bridge_->SendInsertText(std::u16string(1, event.GetCharacter()),
+@@ -515,6 +547,10 @@
+   }
+ }
+ 
++void ArcImeService::DisarmArcImeKey() {
++  arc_ime_key_dispatching_ = false;
++}
++
+ ui::TextInputType ArcImeService::GetTextInputType() const {
+   return ime_type_;
+ }
+@@ -700,6 +736,18 @@
+ }
+ 
+ void ArcImeService::OnDispatchingKeyEventPostIME(ui::KeyEvent* event) {
++  // fydroid: the Android IME's echo is done with the host IME; whatever text it
++  // commits for that key reaches InsertChar() later in this same call. Allow
++  // exactly that, and disarm once this dispatch has unwound so an untagged key
++  // that follows cannot use it. See InsertChar().
++  if (event->type() == ui::EventType::kKeyPressed &&
++      HasEventProperty(*event, kPropertyFromArcIme)) {
++    arc_ime_key_dispatching_ = true;
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&ArcImeService::DisarmArcImeKey,
++                                  weak_ptr_factory_.GetWeakPtr()));
++  }
++
+   if (receiver_->HasCallback() && receiver_->DispatchKeyEventPostIME(event)) {
+     event->SetHandled();
+     return;
+diff -ru src.orig/chromeos/ash/experiences/arc/ime/arc_ime_service.h src/chromeos/ash/experiences/arc/ime/arc_ime_service.h
+--- src.orig/chromeos/ash/experiences/arc/ime/arc_ime_service.h	2026-10-22 16:06:31.798561317 +0800
++++ src/chromeos/ash/experiences/arc/ime/arc_ime_service.h	2026-10-22 16:07:01.007567373 +0800
+@@ -194,6 +194,9 @@
+ 
+   void InvalidateSurroundingTextAndSelectionRange();
+ 
++  // fydroid: clears |arc_ime_key_dispatching_|. See InsertChar().
++  void DisarmArcImeKey();
++
+   // Converts |rect| passed from the client to the host's cooridnates and
+   // updates |cursor_rect_|. Returns whether or not the stored value changed.
+   bool UpdateCursorRect(const gfx::Rect& rect,
+@@ -223,6 +226,11 @@
+ 
+   raw_ptr<aura::Window> focused_arc_window_ = nullptr;
+ 
++  // fydroid: true while a key the Android IME sent through SendKeyEvent() is
++  // being dispatched after the host IME, so InsertChar() takes the character
++  // committed for it. Cleared by InsertChar() or when the dispatch unwinds.
++  bool arc_ime_key_dispatching_ = false;
++
+   std::unique_ptr<KeyEventResultReceiver> receiver_;
+   base::WeakPtrFactory<ArcImeService> weak_ptr_factory_{this};
+ };
