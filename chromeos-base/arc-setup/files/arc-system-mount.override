@@ -1,2 +1,11 @@
 pre-start exec /usr/sbin/mount_arc_root.sh ${UPSTART_JOB}
 post-stop exec /usr/sbin/umount_arc_root.sh ${UPSTART_JOB}
+
+# The stock job has no stop condition, so umount_arc_root.sh never ran: at
+# halt/reboot the ARC root/vendor images and their overlays stayed mounted on
+# the stateful partition, and chromeos_shutdown logged an umount failure
+# (shutdown_umount_failure.log) every time. Stop once pre-shutdown is done:
+# ui stops on "starting pre-shutdown", so the session and the ARC container are
+# gone by then, and this event only happens at halt/reboot -- never at logout,
+# where the images must stay mounted for the next session's mini container.
+stop on stopping pre-shutdown
