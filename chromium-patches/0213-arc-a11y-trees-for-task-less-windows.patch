@@ -1,0 +1,213 @@
+Index: src/chrome/browser/ash/arc/accessibility/arc_accessibility_tree_tracker.cc
+===================================================================
+--- src.orig/chrome/browser/ash/arc/accessibility/arc_accessibility_tree_tracker.cc
++++ src/chrome/browser/ash/arc/accessibility/arc_accessibility_tree_tracker.cc
+@@ -73,6 +73,27 @@ ArcAccessibilityTreeTracker::TreeKey KeyForTaskId(int32_t task_id) {
+           {} /* notification_key */};
+ }
+ 
++ArcAccessibilityTreeTracker::TreeKey KeyForWindowId(int32_t window_id) {
++  return {ArcAccessibilityTreeTracker::TreeKeyType::kWindowId,
++          window_id,
++          {} /* notification_key */};
++}
++
++// Returns the first window under |window| (inclusive) whose client
++// accessibility id is |window_id|.
++aura::Window* FindWindowWithAccessibilityId(aura::Window* window,
++                                            int32_t window_id) {
++  if (exo::GetShellClientAccessibilityId(window) == window_id) {
++    return window;
++  }
++  for (aura::Window* child : window->children()) {
++    if (aura::Window* found = FindWindowWithAccessibilityId(child, window_id)) {
++      return found;
++    }
++  }
++  return nullptr;
++}
++
+ void SetChildAxTreeIDForWindow(aura::Window* window,
+                                const ui::AXTreeID& treeID) {
+   DCHECK(window);
+@@ -189,6 +210,33 @@ class ArcAccessibilityTreeTracker::NotificationObserver
+   raw_ptr<ArcAccessibilityTreeTracker> const owner_;
+ };
+ 
++// Observes the exo surfaces that host trees keyed by window id, so a tree goes
++// away with its surface.
++class ArcAccessibilityTreeTracker::StandaloneWindowsObserver
++    : public aura::WindowObserver {
++ public:
++  explicit StandaloneWindowsObserver(ArcAccessibilityTreeTracker* owner)
++      : owner_(owner) {}
++
++  void Observe(aura::Window* window) {
++    if (!window_observations_.IsObservingSource(window)) {
++      window_observations_.AddObservation(window);
++    }
++  }
++
++  void Reset() { window_observations_.RemoveAllObservations(); }
++
++  void OnWindowDestroying(aura::Window* window) override {
++    window_observations_.RemoveObservation(window);
++    owner_->OnStandaloneWindowDestroying(window);
++  }
++
++ private:
++  raw_ptr<ArcAccessibilityTreeTracker> const owner_;
++  base::ScopedMultiSourceObservation<aura::Window, aura::WindowObserver>
++      window_observations_{this};
++};
++
+ class ArcAccessibilityTreeTracker::FocusChangeObserver
+     : public aura::client::FocusChangeObserver {
+  public:
+@@ -505,6 +553,8 @@ ArcAccessibilityTreeTracker::ArcAccessibilityTreeTracker(
+                                                                  profile)),
+       connection_observer_(
+           std::make_unique<MojoConnectionObserver>(this, arc_bridge_service)),
++      standalone_windows_observer_(
++          std::make_unique<StandaloneWindowsObserver>(this)),
+       uma_recorder_(std::make_unique<UmaRecorder>(this)) {}
+ 
+ ArcAccessibilityTreeTracker::~ArcAccessibilityTreeTracker() = default;
+@@ -574,6 +624,7 @@ void ArcAccessibilityTreeTracker::OnEnabledFeatureChanged(
+     env_observation_.Reset();
+     windows_observer_->Reset();
+     child_windows_observer_->Reset();
++    standalone_windows_observer_->Reset();
+   }
+ }
+ 
+@@ -637,7 +688,10 @@ ArcAccessibilityTreeTracker::OnAccessibilityEvent(
+   } else {
+     const auto itr = window_id_to_task_id_.find(event_data->window_id);
+     if (itr == window_id_to_task_id_.end()) {
+-      return nullptr;
++      // Not part of any task: an app overlay or a system window, on an exo
++      // surface of its own. The surface names the window it shows by
++      // accessibility id, so the tree is keyed and hosted by that.
++      return GetOrCreateStandaloneTree(event_data->window_id);
+     }
+     task_id = itr->second;
+   }
+@@ -871,6 +925,69 @@ void ArcAccessibilityTreeTracker::TrackChildWindow(aura::Window* window) {
+   }
+ }
+ 
++ax::android::AXTreeSourceAndroid*
++ArcAccessibilityTreeTracker::GetOrCreateStandaloneTree(int32_t window_id) {
++  auto key = KeyForWindowId(window_id);
++  ax::android::AXTreeSourceAndroid* tree = GetFromKey(key);
++  if (tree && tree->window()) {
++    return tree;
++  }
++
++  aura::Window* surface_window = nullptr;
++  for (aura::WindowTreeHost* host :
++       aura::Env::GetInstance()->window_tree_hosts()) {
++    surface_window = FindWindowWithAccessibilityId(host->window(), window_id);
++    if (surface_window) {
++      break;
++    }
++  }
++  if (!surface_window) {
++    return nullptr;
++  }
++
++  views::Widget* widget =
++      views::Widget::GetTopLevelWidgetForNativeView(surface_window);
++  if (!widget) {
++    return nullptr;
++  }
++  aura::Window* host_window = widget->GetNativeWindow();
++  if (!host_window || !exo::GetShellSurfaceBaseForWindow(host_window)) {
++    return nullptr;
++  }
++  // A window id found inside a task window is one of that task's windows;
++  // the task path owns it (UpdateChildWindowIds) and hosting a second tree on
++  // the same widget would replace the task's.
++  if (GetWindowTaskId(host_window).has_value()) {
++    return nullptr;
++  }
++
++  // The client re-publishes a new id on the same surface when Android
++  // recreates the window behind it. Only one tree can be the surface's child.
++  std::erase_if(trees_, [host_window, window_id](const auto& entry) {
++    return std::get<0>(entry.first) == TreeKeyType::kWindowId &&
++           std::get<1>(entry.first) != window_id &&
++           entry.second->window() == host_window;
++  });
++
++  tree = GetFromKey(key);
++  if (tree) {
++    tree->set_window(host_window);
++  } else {
++    tree = CreateFromKey(std::move(key), host_window);
++  }
++  SetChildAxTreeIDForWindow(host_window, tree->ax_tree_id());
++  standalone_windows_observer_->Observe(host_window);
++  return tree;
++}
++
++void ArcAccessibilityTreeTracker::OnStandaloneWindowDestroying(
++    aura::Window* window) {
++  std::erase_if(trees_, [window](const auto& entry) {
++    return std::get<0>(entry.first) == TreeKeyType::kWindowId &&
++           entry.second->window() == window;
++  });
++}
++
+ void ArcAccessibilityTreeTracker::UpdateTopWindowIds(aura::Window* window) {
+   auto task_id = GetWindowTaskId(window);
+   if (!task_id.has_value())
+Index: src/chrome/browser/ash/arc/accessibility/arc_accessibility_tree_tracker.h
+===================================================================
+--- src.orig/chrome/browser/ash/arc/accessibility/arc_accessibility_tree_tracker.h
++++ src/chrome/browser/ash/arc/accessibility/arc_accessibility_tree_tracker.h
+@@ -45,6 +45,11 @@ class ArcAccessibilityTreeTracker : public aura::EnvObserver {
+     kTaskId,
+     kNotificationKey,
+     kInputMethod,
++    // A task-less Android window (an app overlay, a system window) rendered
++    // on its own exo surface. Keyed by its Android accessibility window id,
++    // which the client publishes on that surface with
++    // zaura_surface.set_accessibility_id.
++    kWindowId,
+   };
+ 
+   using TreeKey = std::tuple<TreeKeyType, int32_t, std::string>;
+@@ -140,6 +145,7 @@ class ArcAccessibilityTreeTracker : public aura::EnvObserver {
+   class MojoConnectionObserver;
+   class NotificationObserver;
+   class UmaRecorder;
++  class StandaloneWindowsObserver;
+ 
+   ax::android::AXTreeSourceAndroid* GetFromKey(const TreeKey&);
+   ax::android::AXTreeSourceAndroid* CreateFromKey(TreeKey,
+@@ -149,6 +155,15 @@ class ArcAccessibilityTreeTracker : public aura::EnvObserver {
+   // ARC++ window change.
+   // As a side-effect, when a new task id is assigned to the window, it may
+   // also trigger updating child window ids.
++  // Returns the tree for a task-less Android window, creating it on the exo
++  // surface that carries |window_id| as its client accessibility id. Returns
++  // nullptr when no such surface exists (yet).
++  ax::android::AXTreeSourceAndroid* GetOrCreateStandaloneTree(
++      int32_t window_id);
++
++  // Drops the trees hosted on a standalone surface that is going away.
++  void OnStandaloneWindowDestroying(aura::Window* window);
++
+   void UpdateTopWindowIds(aura::Window* window);
+ 
+   // Updates task_id and window_id propertied when properties of child ARC++
+@@ -180,6 +195,7 @@ class ArcAccessibilityTreeTracker : public aura::EnvObserver {
+       input_manager_service_observer_;
+   std::unique_ptr<MojoConnectionObserver> connection_observer_;
+   std::unique_ptr<NotificationObserver> notification_observer_;
++  std::unique_ptr<StandaloneWindowsObserver> standalone_windows_observer_;
+ 
+   std::unique_ptr<UmaRecorder> uma_recorder_;
+ 
