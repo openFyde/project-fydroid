@@ -124,9 +124,31 @@ done
 # devices are owned by CrOS at runtime anyway.
 CROS_OWNED_PATHS_RE='^(/sys|/dev/(console|input\(/\.\*\)\?|iio:device\[0-9\]\+|kmsg|null|ptmx|pts\(/\.\*\)\?|random|snd\(/\.\*\)\?|urandom|zero))[[:space:]]'
 
-cat -- "$PLAT_FC" "$VENDOR_FC" \
-    | grep -vE "$CROS_OWNED_PATHS_RE" \
-    > "$DST/arc_file_contexts"
+# arc-setup's prechroot hook (RestoreContextOnPreChroot) restorecon's the
+# container's dev, oem/etc, var/run/{arc/*,chrome,cras}, sys/kernel/debug and
+# the build.prop/default.prop files through the HOST path
+# /opt/google/containers/android/rootfs/root/<path>, trusting that "Chrome OS'
+# file_contexts does recognize paths with the |rootfs| prefix". Google's ARC++
+# container policy shipped those prefixed entries; without them every such
+# path falls through to CrOS's /opt(/.*)? rule and becomes cros_system_file,
+# so /dev/binder, /dev/hwbinder, /dev/__properties__, ... are mislabelled and,
+# with SELinux enforcing, arc-setup aborts (devpts/device associate) and every
+# Android domain is denied its binder. Emit prefixed copies of those entries,
+# taken from the UNFILTERED plat+vendor file_contexts: the CrOS-owned filter
+# above exists only because the unprefixed /dev/null etc. collide with host
+# paths, and inside the container we want Android's labels for them.
+ARC_ROOTFS_PREFIX=/opt/google/containers/android/rootfs/root
+PREFIXED_PATHS_RE='^/(dev|oem|var/run|sys/kernel/debug|default\\\.prop|system/build\\\.prop|vendor/build\\\.prop)([/(?[:space:]]|$)'
+
+{
+    cat -- "$PLAT_FC" "$VENDOR_FC" | grep -vE "$CROS_OWNED_PATHS_RE"
+    echo
+    echo "# Container paths as arc-setup's prechroot hook sees them (see"
+    echo "# update_fydroid_selinux_context.sh)."
+    cat -- "$PLAT_FC" "$VENDOR_FC" \
+        | grep -E "$PREFIXED_PATHS_RE" \
+        | sed -E "s|^/|${ARC_ROOTFS_PREFIX}/|"
+} > "$DST/arc_file_contexts"
 printf '  %-25s  %8d bytes  (= plat + vendor file_contexts, CrOS-owned filtered)\n' \
     "arc_file_contexts" "$(stat -c '%s' "$DST/arc_file_contexts")"
 
