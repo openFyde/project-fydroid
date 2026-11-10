@@ -17,7 +17,13 @@ cros_pre_src_prepare_patches() {
   # flag on a physical board, and from the host CPU on vmware (which installs
   # both). arc-setup's pre-chroot hook binds the guest ARM ISA dirs from it.
   # See device/fydeos/docs/native-bridge-dual-squashfs.md.
-  eapply  ${ARC_BASHRC_FILESDIR}/004-add-native-bridge-mount.patch || die
+  # Only the fydroid containers (tm/cb) ship the translator squashfs. The stock
+  # Android 11 (rvc) image bakes houdini into /system, and its mount_arc_root.sh
+  # never populates .../nb; run_oci fails the whole container start on a
+  # missing bind source, so rvc boards must not get this mount.
+  if [[ "${ARC_VERSION_CODENAME}" == "tm" || "${ARC_VERSION_CODENAME}" == "cb" ]]; then
+    eapply  ${ARC_BASHRC_FILESDIR}/004-add-native-bridge-mount.patch || die
+  fi
   # Bind the board's own media_codecs*.xml over the ones baked into the prebuilt
   # vendor.raw.img. Opt-in per board via ARC_BOARD_MEDIA_CODEC in the board's
   # profiles/base/make.defaults, because run_oci fails a bind whose source is
