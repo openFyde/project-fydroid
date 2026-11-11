@@ -123,6 +123,10 @@ src_install() {
     board="amd64"
   elif use arm64 && use video_cards_vmware; then
     board="apple"
+  elif use arm64 && use fydroid-rt_armv8; then
+    # armv8 boards (rpi4, xpressreal) take the armv8 image from SRC_URI, so
+    # they need the policy generated from the same tree.
+    board="armv8"
   elif use arm64; then
     board="arm64"
   else
