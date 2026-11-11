@@ -125,6 +125,16 @@ src_install() {
     if use arm64; then
         configure_vulkan_arm64 "${ED}/usr/share/arc/properties/build.prop"
     fi
+
+    # Android debugging (adb) off by default. The props are generated from the
+    # userdebug Android build, which defaults persist.sys.usb.config=adb, so
+    # every fresh /data came up with adbd running. "none" keeps it off until
+    # the user enables it; a value already persisted in /data still wins.
+    local p
+    for p in "${ED}"/usr/share/arc/properties/{build,default}.prop; do
+      [[ -f "${p}" ]] && grep -q '^persist.sys.usb.config=' "${p}" || continue
+      set_build_prop "${p}" persist.sys.usb.config none
+    done
 }
 
 pkg_preinst() {
