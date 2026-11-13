@@ -208,6 +208,8 @@
 /data/vendor_de(/.*)?           u:object_r:vendor_data_file:s0
 /data/bootchart(/.*)?		u:object_r:bootchart_data_file:s0
 /cache/recovery(/.*)?	u:object_r:cache_recovery_file:s0
+/cache/overlay/(vendor|odm)/upper           u:object_r:vendor_file:s0
+/cache/overlay/(system|product)/upper       u:object_r:system_file:s0
 /dev/block/vold/.+	u:object_r:vold_device:s0
 /dev/cgroup_info(/.*)?  u:object_r:cgroup_rc_file:s0
 /data/tombstones(/.*)?	u:object_r:tombstone_data_file:s0
@@ -301,6 +303,8 @@
 /data/misc/train-info(/.*)?     u:object_r:stats_data_file:s0
 /data/system/heapdump(/.*)?     u:object_r:heapdump_data_file:s0
 /data/incremental/MT_[^/]+/mount/.log                   u:object_r:incremental_control_file:s0
+/mnt/scratch/overlay/(vendor|odm)/upper     u:object_r:vendor_file:s0
+/mnt/scratch/overlay/(system|product)/upper u:object_r:system_file:s0
 /data/incremental/MT_[^/]+/mount/.pending_reads         u:object_r:incremental_control_file:s0
 /data/incremental/MT_[^/]+/mount/.blocks_written        u:object_r:incremental_control_file:s0
 /data/misc/audioserver(/.*)?    u:object_r:audioserver_data_file:s0
@@ -623,6 +627,7 @@
 /system/etc/cgroups\.json               u:object_r:cgroup_desc_file:s0
 /metadata/gsi/dsu/active  u:object_r:gsi_public_metadata_file:s0
 /metadata/gsi/dsu/booted  u:object_r:gsi_public_metadata_file:s0
+/cache/overlay/oem/upper                    u:object_r:vendor_file:s0
 /vendor_property_contexts   u:object_r:property_contexts_file:s0
 /system/bin/fsverity_init	u:object_r:fsverity_init_exec:s0
 /system/bin/bootanimation u:object_r:bootanim_exec:s0
@@ -669,6 +674,7 @@
 /system/bin/canhalconfigurator  u:object_r:canhalconfigurator_exec:s0
 /system/etc/task_profiles\.json  u:object_r:task_profiles_file:s0
 /data/system/unsolzygotesocket  u:object_r:system_unsolzygote_socket:s0
+/mnt/scratch/overlay/oem/upper              u:object_r:vendor_file:s0
 /system/bin/flags_health_check -- u:object_r:flags_health_check_exec:s0
 /dev/socket/usap_pool_secondary	u:object_r:zygote_socket:s0
 /dev/selinux/apex_file_contexts                 u:object_r:file_contexts_file:s0
