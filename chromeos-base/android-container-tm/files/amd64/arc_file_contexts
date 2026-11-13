@@ -867,6 +867,7 @@
 /var/run/arc/sdcard(/.*)?       u:object_r:storage_file:s0
 /data/vendor/wifi/wpa(/.*)?                                                   u:object_r:wpa_data_file:s0
 /var/run/arc/apkcache(/.*)?     u:object_r:apkcache_file:s0
+/data/vendor/mediadrm(/.*)?    u:object_r:mediadrm_vendor_data_file:s0
 /var/run/arc/bugreport(/.*)?    u:object_r:debug_bugreport:s0
 /var/run/arc/testharness(/.*)?  u:object_r:testharness:s0
 /data/vendor/wifi/hostapd(/.*)?                                               u:object_r:hostapd_data_file:s0
