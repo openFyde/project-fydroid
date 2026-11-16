@@ -10,7 +10,9 @@ DESCRIPTION="empty project"
 HOMEPAGE="http://fydeos.com"
 
 LICENSE="BSD-Google"
-SLOT="0"
+# Subslot = the revision, so selinux-policy (DEPENDs on :0=) rebuilds its
+# policy from this package's cils whenever it is revbumped.
+SLOT="0/${PVR}"
 KEYWORDS="arm64 amd64"
 # houdini / ndk_translation: which ARM-on-x86 translator this (amd64) board ships.
 # Set per board profile (houdini=Intel, ndk_translation=AMD); mutually exclusive.
