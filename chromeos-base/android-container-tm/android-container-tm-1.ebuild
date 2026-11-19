@@ -31,7 +31,7 @@ BDEPEND="app-arch/squashfs-tools"
 FTP_GITLAB_BASE_URI="ftp://ftp:ftp@ftp.fydeos.xyz/gitlab/"
 RESTRICT+=" mirror network-sandbox"
 
-FYDEBASE_URI="ftp://ftp:ftp@ftp.fydeos.xyz/${PN}"
+FYDEBASE_URI="https://github.com/openFyde/fyDroid/releases/download/${PV}"
 APPLEVM_URI="${FYDEBASE_URI}/${PN}-applevm-${PV}.tar.gz"
 RK3588_URI="${FYDEBASE_URI}/${PN}-rk3588-${PV}.tar.gz"
 AMD64_URI="${FYDEBASE_URI}/${PN}-amd64-${PV}.tar.gz"
